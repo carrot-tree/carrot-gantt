@@ -319,10 +319,11 @@
 .hg-add-task-btn:hover { background: color-mix(in srgb, var(--project-color) 18%, var(--background-primary)); }
 /* Task bar titles always start at the bar's own left padding and may extend
    past narrow bars up to --hg-bar-title-max-width with single-line ellipsis,
-   while wider bars use their full width. Keep pointer-events disabled on the
-   text layer so resize handles and nearby due diamonds remain directly usable. */
+   while wider bars use their full width. Keep task bars below due-date
+   diamonds (z-index 4+) and pointer-events disabled on the text layer so
+   resize handles and nearby due diamonds remain visible and directly usable. */
 .hg-task-bar {
-  z-index: 3;
+  z-index: 2;
   height: 30px;
   border-radius: 11px;
   overflow: visible;
@@ -346,9 +347,6 @@
   box-shadow: none;
   color: var(--text-normal);
   font-size: 0.7rem;
-  text-shadow:
-    0 0 2px color-mix(in srgb, var(--hg-home-surface, var(--background-primary)) 88%, transparent),
-    0 0 1px color-mix(in srgb, var(--hg-home-surface, var(--background-primary)) 94%, transparent);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1321,7 +1319,7 @@
 
 .hg-task-due-marker {
   position: absolute;
-  z-index: 2;
+  z-index: 4;
   width: 10px;
   height: 10px;
   margin: -5px 0 0 -5px;
@@ -1549,9 +1547,7 @@
   box-shadow: none;
 }
 
-.hg-task-due-marker {
-  z-index: 2;
-}
+.hg-task-due-marker,
 .hg-task-due-marker.is-on-bar {
   z-index: 4;
 }

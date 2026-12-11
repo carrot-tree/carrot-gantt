@@ -356,16 +356,26 @@ test('CSS rules enforce unified inline ellipsis, wide-bar full width, done spaci
     assert.ok(!MAIN_SOURCE.includes('markerOffset'), 'due-marker label avoidance must be removed from main.js');
     assert.ok(!MAIN_SOURCE.includes("toggleClass('is-short'"), 'obsolete 150px is-short cliff must be removed');
 
-    // Task bar allows title overflow while keeping progress fill clipped to the bar and painting above floating diamonds
+    // Task bar allows title overflow while keeping progress fill clipped to the bar and staying below due diamonds
+    const barBaseBlock = /\.hg-bar\s*\{[^}]*\}/.exec(STYLES_SOURCE)?.[0] || '';
+    const barBaseZ = Number(/z-index:\s*(\d+)/.exec(barBaseBlock)?.[1]);
+    assert.equal(barBaseZ, 2, 'base .hg-bar stays at z-index 2');
+
     const taskBarBlock = /\.hg-task-bar\s*\{[^}]*\}/.exec(STYLES_SOURCE)?.[0] || '';
-    assert.match(taskBarBlock, /z-index:\s*3;/);
+    const taskBarZ = Number(/z-index:\s*(\d+)/.exec(taskBarBlock)?.[1]);
+    assert.equal(taskBarZ, 2, '.hg-task-bar stays at z-index 2 below due diamonds');
     assert.match(taskBarBlock, /overflow:\s*visible;/);
 
     const progressBlock = /\.hg-task-bar\s+\.hg-bar-progress\s*\{[^}]*\}/.exec(STYLES_SOURCE)?.[0] || '';
     assert.match(progressBlock, /overflow:\s*hidden;/);
     assert.match(progressBlock, /max-width:\s*100%;/);
 
-    // Unified title rule: single-line ellipsis, capped on narrow bars, expands to 100% on wide bars, non-blocking pointers
+    // Unified title rule: single-line ellipsis, capped on narrow bars, expands to 100% on wide bars, clean text without halo, non-blocking pointers
+    const barTitleBaseBlock = /\.hg-bar-title\s*\{[^}]*\}/.exec(STYLES_SOURCE)?.[0] || '';
+    const barTitleZ = Number(/z-index:\s*(\d+)/.exec(barTitleBaseBlock)?.[1]);
+    assert.equal(barTitleZ, 1, '.hg-bar-title stays inside .hg-task-bar stacking context at z-index 1');
+    assert.match(barTitleBaseBlock, /text-shadow:\s*none;/);
+
     const titleBlock = /\.hg-task-bar\s+\.hg-bar-title\s*\{[^}]*\}/.exec(STYLES_SOURCE)?.[0] || '';
     assert.match(titleBlock, /box-sizing:\s*border-box;/);
     assert.match(titleBlock, /width:\s*max-content;/);
@@ -375,6 +385,7 @@ test('CSS rules enforce unified inline ellipsis, wide-bar full width, done spaci
     assert.match(titleBlock, /white-space:\s*nowrap;/);
     assert.match(titleBlock, /background:\s*transparent;/);
     assert.match(titleBlock, /pointer-events:\s*none;/);
+    assert.ok(!/text-shadow\s*:/.test(titleBlock), 'obsolete text-shadow halo over due diamond must be removed from .hg-task-bar .hg-bar-title');
 
     // Resize tick stays hidden at rest so it never cuts across overflowing labels, revealing on hover/focus/drag
     assert.match(STYLES_SOURCE, /\.hg-task-bar\s+\.hg-resize::after\s*\{[^}]*opacity:\s*0;/);
@@ -394,10 +405,49 @@ test('CSS rules enforce unified inline ellipsis, wide-bar full width, done spaci
     assert.match(doneTitleBlock, /text-decoration:\s*line-through;/);
     assert.match(STYLES_SOURCE, /\.hearth-gantt-view\.is-mobile-narrow\s+\.hg-task-bar\.is-done\s+\.hg-bar-title\s*\{[^}]*padding-left:\s*20px;/);
 
-    // Due diamond layering: floating (2) < task bar text (3) < on-bar corner badge (4) < hover/dragging (5), always pointer-events: auto
+    // Due diamond layering: every due diamond (floating and .is-on-bar) sits strictly above task bar & title,
+    // elevates further on hover/focus/drag, and remains below sticky time header and popovers.
     const dueMarkerBlock = /\.hg-task-due-marker\s*\{[^}]*\}/.exec(STYLES_SOURCE)?.[0] || '';
-    assert.match(dueMarkerBlock, /z-index:\s*2;/);
+    const dueMarkerBaseZ = Number(/z-index:\s*(\d+)/.exec(dueMarkerBlock)?.[1]);
+    assert.equal(dueMarkerBaseZ, 4, 'base .hg-task-due-marker paints at z-index 4');
     assert.match(dueMarkerBlock, /pointer-events:\s*auto;/);
-    assert.match(STYLES_SOURCE, /\.hg-task-due-marker\.is-on-bar\s*\{[^}]*z-index:\s*4;/);
-    assert.match(STYLES_SOURCE, /\.hg-task-due-marker:hover,[\s\S]*?\.hg-task-due-marker\.is-dragging\s*\{[^}]*z-index:\s*5;/);
+
+    // Inspect cascade order (with comments stripped): last matching rule for each selector determines final z-index
+    const strippedStyles = STYLES_SOURCE.replace(/\/\*[\s\S]*?\*\//g, '');
+    const lastZIndexFor = (selectorPattern) => {
+        let last = NaN;
+        const re = /([^{}]+)\{([^}]*)\}/g;
+        let match;
+        while ((match = re.exec(strippedStyles)) !== null) {
+            const selectors = match[1].split(',').map((s) => s.trim());
+            const body = match[2];
+            if (!selectors.some((sel) => selectorPattern.test(sel))) continue;
+            const z = /z-index:\s*(\d+)/.exec(body);
+            if (z) last = Number(z[1]);
+        }
+        return last;
+    };
+    const finalTaskBarZ = lastZIndexFor(/^\.hg-task-bar$/);
+    const finalDueFloatingZ = lastZIndexFor(/^\.hg-task-due-marker$/);
+    const finalDueOnBarZ = lastZIndexFor(/^\.hg-task-due-marker\.is-on-bar$/);
+    const finalDueHoverZ = lastZIndexFor(/^\.hg-task-due-marker:hover$/);
+    const finalDueFocusZ = lastZIndexFor(/^\.hg-task-due-marker:focus-visible$/);
+    const finalDueDraggingZ = lastZIndexFor(/^\.hg-task-due-marker\.is-dragging$/);
+    const finalTimeHeaderZ = lastZIndexFor(/^\.hg-time-header$/);
+    const finalPopoverZ = lastZIndexFor(/^\.hg-popover$/);
+
+    assert.equal(finalTaskBarZ, 2);
+    assert.equal(finalDueFloatingZ, 4);
+    assert.equal(finalDueOnBarZ, 4);
+    assert.equal(finalDueHoverZ, 5);
+    assert.equal(finalDueFocusZ, 5);
+    assert.equal(finalDueDraggingZ, 5);
+    assert.ok(finalDueFloatingZ > finalTaskBarZ && finalDueFloatingZ > barBaseZ && finalDueFloatingZ > barTitleZ,
+        'floating due diamond must sit strictly above task bar and task title');
+    assert.ok(finalDueOnBarZ > finalTaskBarZ && finalDueOnBarZ > barBaseZ && finalDueOnBarZ > barTitleZ,
+        'on-bar due diamond must sit strictly above task bar and task title');
+    assert.ok(finalDueHoverZ > finalDueFloatingZ && finalDueDraggingZ > finalDueFloatingZ && finalDueFocusZ > finalDueFloatingZ,
+        'hovered, focused, and dragged due diamonds must elevate above resting diamonds');
+    assert.ok(finalDueDraggingZ < finalTimeHeaderZ && finalTimeHeaderZ < finalPopoverZ,
+        'due diamonds stay below sticky time header and task popover');
 });
