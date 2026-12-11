@@ -4131,7 +4131,6 @@ class GanttView extends ItemView {
         bar.style.left = `${startIdx * cellWidth + 4}px`;
         const barWidth = Math.max(30, (endIdx - startIdx + 1) * cellWidth - 8);
         bar.style.width = `${barWidth}px`;
-        bar.toggleClass('is-short', barWidth < Math.min(150, Math.max(72, task.title.length * 13 + 30)));
         bar.setAttribute('role', 'button');
         bar.setAttribute('tabindex', '0');
         bar.setAttribute('aria-label', `编辑任务 ${task.title}${overdue ? '，已逾期' : ''}`);
@@ -4162,11 +4161,6 @@ class GanttView extends ItemView {
         fill.style.width = `${task.progress}%`;
         if (task.done === true) el(bar, 'span', 'hg-done-mark', '✓');
         const barTitle = el(bar, 'span', 'hg-bar-title');
-        if (taskNotesMode && task.scheduledDate && task.dueDate && bar.hasClass('is-short')) {
-            const markerOffset = (diffDays(range.start, parseDate(task.dueDate)) - startIdx) * cellWidth + cellWidth / 2 - 4;
-            // Short labels overflow their pill. Keep a nearby due diamond clear.
-            if (markerOffset >= 0 && markerOffset < task.title.length * 13 + 30) barTitle.style.paddingLeft = `${markerOffset + 12}px`;
-        }
         if (taskNotesMode && task.statusColor && !task.done) {
             const status = el(barTitle, 'span', 'hg-task-status-dot');
             status.style.setProperty('--task-status-color', task.statusColor);

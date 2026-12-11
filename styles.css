@@ -317,48 +317,42 @@
   cursor: pointer;
 }
 .hg-add-task-btn:hover { background: color-mix(in srgb, var(--project-color) 18%, var(--background-primary)); }
+/* Task bar titles always start at the bar's own left padding and may extend
+   past narrow bars up to --hg-bar-title-max-width with single-line ellipsis,
+   while wider bars use their full width. Keep pointer-events disabled on the
+   text layer so resize handles and nearby due diamonds remain directly usable. */
 .hg-task-bar {
   height: 30px;
   border-radius: 11px;
-}
-.hg-task-bar .hg-bar-title {
-  padding: 6px 15px 6px 11px;
-  font-size: 0.7rem;
-}
-.hg-task-bar:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--project-color) 78%, var(--text-normal));
-  outline-offset: 2px;
-}
-
-/* One-day tasks are common in TaskNotes. Match Notion's timeline treatment:
-   the title starts at the task bar's own left padding, while the text layer is
-   allowed to continue beyond the bar's right edge. */
-.hg-task-bar.is-short {
   overflow: visible;
 }
-.hg-task-bar.is-short .hg-bar-progress {
+.hg-task-bar .hg-bar-progress {
   overflow: hidden;
   max-width: 100%;
-  border-radius: inherit;
+  border-radius: calc(11px - 1.5px);
 }
-.hg-task-bar.is-short .hg-bar-title {
+.hg-task-bar .hg-bar-title {
   position: relative;
   left: auto;
   top: auto;
+  box-sizing: border-box;
   width: max-content;
-  max-width: 240px;
+  max-width: max(100%, var(--hg-bar-title-max-width, 240px));
   padding: 6px 15px 6px 11px;
   transform: none;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
   color: var(--text-normal);
+  font-size: 0.7rem;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   pointer-events: none;
 }
-.hg-task-bar.is-done.is-short .hg-bar-title {
-  padding-left: 20px;
+.hg-task-bar:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--project-color) 78%, var(--text-normal));
+  outline-offset: 2px;
 }
 .hg-empty-tasks {
   position: absolute;
@@ -462,7 +456,6 @@
   font-size: 1rem;
   line-height: 1;
 }
-.hg-task-bar .hg-bar-title { max-width: 100%; }
 .hg-project-label .hg-status { max-width: 62px; }
 
 /* Hide zoom scale text; buttons are self-explanatory. */
@@ -1831,8 +1824,12 @@
 }
 
 .hearth-gantt-view.is-mobile-narrow .hg-bar-title {
+  --hg-bar-title-max-width: 190px;
   padding-inline: 9px 18px;
   font-size: .68rem;
+}
+.hearth-gantt-view.is-mobile-narrow .hg-task-bar.is-done .hg-bar-title {
+  padding-left: 20px;
 }
 
 @container carrot-dashboard (max-width: 720px) {
