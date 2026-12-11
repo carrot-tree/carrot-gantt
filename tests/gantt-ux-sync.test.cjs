@@ -752,3 +752,202 @@ for (const [label, opts, expectedParentScheduled, expectedStageDates] of [
         );
     });
 }
+
+// ---------- Follow-up hardening: Popover toggle parity & External/TaskNotes edit boundaries ----------
+
+test('Req 3 (follow-up): toggling task checkbox in Project Settings popover keeps row and title done classes identical to cold render, supports untoggle and rollback', async () => {
+    const env = createEnv({
+        notes: [
+            { path: 'Projects/Demo.md', fm: { title: 'Demo', carrotProject: true } },
+            { path: 'TaskNotes/Tasks/OpenTask.md', fm: { title: '撰写大纲与分镜', status: 'open', scheduled: '2026-12-11', projects: ['[[Projects/Demo]]'], tags: ['task'] } },
+            { path: 'TaskNotes/Tasks/DoneTask.md', fm: { title: '录制实操演示（终版）', status: 'done', scheduled: '2026-12-10', projects: ['[[Projects/Demo]]'], tags: ['task'] } }
+        ]
+    });
+    env.view.board = await env.view.loadTaskNotesBoard();
+    const project = env.view.board.projects[0];
+    let shouldSucceed = true;
+    env.view.updateTask = async () => shouldSucceed;
+
+    env.view.openProjectPopover(project, new MockEl('div'));
+    const pop = env.view.popover;
+    const rows = pop.querySelectorAll('.hg-project-task-row');
+    const openRow = rows.find((r) => r.querySelector('.hg-project-task-title')?.textContent === '撰写大纲与分镜');
+    const coldDoneRow = rows.find((r) => r.querySelector('.hg-project-task-title')?.textContent === '录制实操演示（终版）');
+    assert.ok(openRow && coldDoneRow);
+
+    const openTitle = openRow.querySelector('.hg-project-task-title');
+    const coldDoneTitle = coldDoneRow.querySelector('.hg-project-task-title');
+    const openCheck = openRow.querySelector('.hg-project-task-state');
+
+    // Initial state: cold-rendered done row has .is-done + data-done="true" on both row and title
+    assert.equal(coldDoneRow.hasClass('is-done'), true);
+    assert.equal(coldDoneTitle.hasClass('is-done'), true);
+    assert.equal(coldDoneTitle.getAttribute('data-done'), 'true');
+    assert.equal(openRow.hasClass('is-done'), false);
+    assert.equal(openTitle.hasClass('is-done'), false);
+    assert.equal(openTitle.getAttribute('data-done'), 'false');
+
+    // Click to mark done -> matches cold-rendered done row identically
+    await openCheck.dispatch('click');
+    assert.equal(openRow.hasClass('is-done'), true);
+    assert.equal(openTitle.hasClass('is-done'), true);
+    assert.equal(openRow.getAttribute('data-done'), 'true');
+    assert.equal(openTitle.getAttribute('data-done'), 'true');
+    assert.equal(openCheck.getAttribute('aria-checked'), 'true');
+    assert.equal(openCheck.textContent, '✓');
+
+    // Click again to uncheck -> clears .is-done on both row and title
+    await openCheck.dispatch('click');
+    assert.equal(openRow.hasClass('is-done'), false);
+    assert.equal(openTitle.hasClass('is-done'), false);
+    assert.equal(openTitle.getAttribute('data-done'), 'false');
+    assert.equal(openCheck.getAttribute('aria-checked'), 'false');
+    assert.equal(openCheck.textContent, '');
+
+    // Failed save rolls back row, title, and checkbox state cleanly
+    shouldSucceed = false;
+    await openCheck.dispatch('click');
+    assert.equal(openRow.hasClass('is-done'), false);
+    assert.equal(openTitle.hasClass('is-done'), false);
+    assert.equal(openCheck.getAttribute('aria-checked'), 'false');
+    assert.equal(openCheck.textContent, '');
+});
+
+test('Bug 2 (external rename + complete): task never disappears during transient null metadataCache and recovers via resolved alone', async () => {
+    const env = createEnv({
+        notes: [
+            { path: 'Projects/Demo.md', fm: { title: 'Demo', carrotProject: true } },
+            { path: 'TaskNotes/Tasks/OldExternal.md', fm: { title: 'OldExternal', status: 'open', scheduled: '2026-12-11', projects: ['[[Projects/Demo]]'], tags: ['task'] } }
+        ]
+    });
+    let scheduled = 0;
+    env.view.render = async () => { env.view.board = await env.view.loadTaskNotesBoard(); };
+    env.view.scheduleRender = () => { scheduled++; };
+    await env.view.onOpen();
+    assert.equal(env.view.board.projects[0].tasks.length, 1);
+
+    // External tool renames file AND marks it done on disk, while metadataCache transiently returns null
+    const oldPath = 'TaskNotes/Tasks/OldExternal.md';
+    const newPath = 'TaskNotes/Tasks/NewExternalDone.md';
+    const file = env.files.get(oldPath);
+    env.metadataNullPaths.add(newPath);
+    await env.app.fileManager.renameFile(file, newPath);
+    // External modify writes completed status
+    env.contents.set(newPath, makeDoc({
+        title: 'NewExternalDone',
+        status: 'done',
+        scheduled: '2026-12-11',
+        completedDate: '2026-12-11',
+        projects: ['[[Projects/Demo]]'],
+        tags: ['task']
+    }));
+    env.emitVault('modify', file);
+
+    // Wait for rename's migrateProjectViewState microtask
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Old path was invalidated in CarrotTaskRepository with real (file, oldPath, 'rename') contract and pending recovery is armed
+    assert.ok(env.repoInvalidations.some((entry) => entry.path === newPath && entry.oldPath === oldPath && entry.kind === 'rename'));
+    assert.equal(env.view.pendingCreatedPaths.has(newPath), true);
+
+    // Even if a render runs BEFORE metadataCache finishes indexing, the task must NOT vanish
+    const midBoard = await env.view.loadTaskNotesBoard();
+    assert.equal(midBoard.projects[0].tasks.length, 1);
+    assert.equal(midBoard.projects[0].tasks[0].title, 'NewExternalDone');
+
+    // Now Obsidian finishes indexing and emits ONLY 'resolved' (not 'changed')
+    const beforeResolvedScheduled = scheduled;
+    env.metadataNullPaths.delete(newPath);
+    env.metadata.set(newPath, taskNoteSnapshot(env.contents.get(newPath)).fm);
+    env.emitMeta('resolved');
+    assert.ok(scheduled > beforeResolvedScheduled, 'metadataCache resolved must schedule a render to replace external fallback');
+    assert.equal(env.view.pendingExternalFrontmatterFallbacks.has(newPath), false);
+
+    // Fresh render reflects true completed state and new title
+    const finalBoard = await env.view.loadTaskNotesBoard();
+    assert.equal(finalBoard.projects[0].tasks.length, 1);
+    assert.equal(finalBoard.projects[0].tasks[0].title, 'NewExternalDone');
+    assert.equal(finalBoard.projects[0].tasks[0].done, true);
+    assert.equal(finalBoard.projects[0].tasks[0].status, 'done');
+    assert.equal(finalBoard.projects[0].progress, 100);
+});
+
+test('Bug 2 (TaskNotes native edit modal): synthesizes live TaskNotes cache info when metadataCache lags on rename+complete without reading disk', async () => {
+    const env = createEnv({
+        notes: [
+            { path: 'Projects/Demo.md', fm: { title: 'Demo', carrotProject: true } },
+            { path: 'TaskNotes/Tasks/NativeTask.md', fm: { title: 'NativeTask', status: 'open', scheduled: '2026-12-11', projects: ['[[Projects/Demo]]'], tags: ['task'] } }
+        ]
+    });
+    let vaultReadCount = 0;
+    const origRead = env.app.vault.read;
+    env.app.vault.read = async (...args) => { vaultReadCount++; return origRead(...args); };
+
+    env.view.render = async () => { env.view.board = await env.view.loadTaskNotesBoard(); };
+    await env.view.onOpen();
+
+    // Simulate TaskNotes native Edit modal renaming & marking task done:
+    // Obsidian metadataCache is still null for newPath, while TaskNotes cacheManager already has updated TaskInfo
+    const oldPath = 'TaskNotes/Tasks/NativeTask.md';
+    const newPath = 'TaskNotes/Tasks/NativeTaskDone.md';
+    const file = env.files.get(oldPath);
+    env.metadataNullPaths.add(newPath);
+    env.app.plugins.plugins.tasknotes.cacheManager.getCachedTaskInfoSync = (p) => p === newPath ? {
+        path: newPath,
+        title: 'NativeTaskDone',
+        status: 'done',
+        scheduled: '2026-12-11',
+        completedDate: '2026-12-11',
+        projects: ['[[Projects/Demo]]'],
+        tags: ['task']
+    } : null;
+
+    await env.app.fileManager.renameFile(file, newPath);
+    const board = await env.view.loadTaskNotesBoard();
+    assert.equal(vaultReadCount, 0, 'board reload must never read task note bodies from disk');
+    assert.equal(board.projects[0].tasks.length, 1);
+    assert.equal(board.projects[0].tasks[0].title, 'NativeTaskDone');
+    assert.equal(board.projects[0].tasks[0].done, true);
+    assert.equal(board.projects[0].progress, 100);
+});
+
+test('Bug 2 (external modify with transient null metadataCache): task stays visible during unindexed gap and settles as done on resolved', async () => {
+    const env = createEnv({
+        notes: [
+            { path: 'Projects/Demo.md', fm: { title: 'Demo', carrotProject: true } },
+            { path: 'TaskNotes/Tasks/ModTask.md', fm: { title: 'ModTask', status: 'open', scheduled: '2026-12-11', projects: ['[[Projects/Demo]]'], tags: ['task'] } }
+        ]
+    });
+    let scheduled = 0;
+    env.view.render = async () => { env.view.board = await env.view.loadTaskNotesBoard(); };
+    env.view.scheduleRender = () => { scheduled++; };
+    await env.view.onOpen();
+
+    const filePath = 'TaskNotes/Tasks/ModTask.md';
+    const file = env.files.get(filePath);
+    // Simulate external modify clearing metadataCache temporarily
+    env.metadataNullPaths.add(filePath);
+    env.contents.set(filePath, makeDoc({
+        title: 'ModTask',
+        status: 'done',
+        scheduled: '2026-12-11',
+        projects: ['[[Projects/Demo]]'],
+        tags: ['task']
+    }));
+    env.emitVault('modify', file);
+
+    // Mid-gap render must NOT drop the task
+    const midBoard = await env.view.loadTaskNotesBoard();
+    assert.equal(midBoard.projects[0].tasks.length, 1);
+
+    // Re-index completes and fires only 'resolved'
+    const prevScheduled = scheduled;
+    env.metadataNullPaths.delete(filePath);
+    env.metadata.set(filePath, taskNoteSnapshot(env.contents.get(filePath)).fm);
+    env.emitMeta('resolved');
+    assert.ok(scheduled > prevScheduled);
+
+    const finalBoard = await env.view.loadTaskNotesBoard();
+    assert.equal(finalBoard.projects[0].tasks.length, 1);
+    assert.equal(finalBoard.projects[0].tasks[0].done, true);
+});

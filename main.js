@@ -1172,6 +1172,7 @@ class GanttView extends ItemView {
         this.internalWriteReleaseTimers = new Set();
         this.pendingTaskDateOverrides = new Map();
         this.pendingTaskFrontmatterOverrides = new Map();
+        this.pendingExternalFrontmatterFallbacks = new Map();
         this.pendingCreatedPaths = new Map();
         this.pendingMetadataResolvedRender = false;
         this.projectPopoverState = null;
@@ -1198,14 +1199,45 @@ class GanttView extends ItemView {
         this.plugin.ganttViews.add(this);
         this.registerEvent(this.app.vault.on('modify', (file) => {
             if (this.isInternalWrite(file)) return;
+            if (file instanceof TFile && file.path.endsWith('.md') && this.board?.mode === 'tasknotes') {
+                const cachedFm = this.getLinkedFrontmatter(file);
+                if (!cachedFm) {
+                    if (!this.pendingExternalFrontmatterFallbacks?.has(file.path)) {
+                        const prevTask = this.findBoardTaskByPath(file.path);
+                        if (prevTask?.sourceFrontmatter) {
+                            this.recordExternalFrontmatterFallback(file, prevTask.sourceFrontmatter, { updateTitleFromFilename: false });
+                        }
+                    }
+                    this.trackPendingCreatedFile(file);
+                    this.pendingMetadataResolvedRender = true;
+                    this.getTaskRepository()?.invalidate?.(file, null, 'metadata');
+                }
+            }
             if (this.isRelevantGanttFile(file)) this.scheduleRender();
         }));
         this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
             const internalWrite = this.isInternalWrite(file, oldPath);
+            if (oldPath) this._taskBodyCache?.delete(oldPath);
             if (this.pendingCreatedPaths?.has(oldPath) && file instanceof TFile) {
                 const exp = this.pendingCreatedPaths.get(oldPath);
                 this.pendingCreatedPaths.delete(oldPath);
                 this.pendingCreatedPaths.set(file.path, exp);
+            }
+            if (!internalWrite && file instanceof TFile && file.path.endsWith('.md')) {
+                if (oldPath && oldPath !== file.path) {
+                    this.pendingTaskFrontmatterOverrides?.delete(oldPath);
+                    this.pendingTaskDateOverrides?.delete(oldPath);
+                    this.pendingExternalFrontmatterFallbacks?.delete(oldPath);
+                }
+                this.getTaskRepository()?.invalidate?.(file, oldPath && oldPath !== file.path ? oldPath : null, 'rename');
+                if (this.board?.mode === 'tasknotes' && !this.getLinkedFrontmatter(file)) {
+                    const prevTask = this.findBoardTaskByPath(oldPath) || this.findBoardTaskByPath(file.path);
+                    if (prevTask?.sourceFrontmatter) {
+                        this.recordExternalFrontmatterFallback(file, prevTask.sourceFrontmatter, { updateTitleFromFilename: true });
+                    }
+                    this.trackPendingCreatedFile(file);
+                    this.pendingMetadataResolvedRender = true;
+                }
             }
             this.migrateProjectViewState(file, oldPath)
                 .catch((error) => console.error('Carrot Gantt project view state rename failed', error))
@@ -1224,6 +1256,9 @@ class GanttView extends ItemView {
             if (file?.path) {
                 this.pendingCreatedPaths?.delete(file.path);
                 this.pendingTaskFrontmatterOverrides?.delete(file.path);
+                this.pendingExternalFrontmatterFallbacks?.delete(file.path);
+                this._taskBodyCache?.delete(file.path);
+                this.getTaskRepository()?.invalidate?.(file, null, 'delete');
             }
             this.handleVaultDelete(file).catch((err) => console.error('Carrot Gantt deleted-file cleanup failed', err));
         }));
@@ -1247,7 +1282,11 @@ class GanttView extends ItemView {
     recordCommittedTaskFrontmatter(file, fm, expected = null, oldPath = '') {
         if (!(file instanceof TFile) || !fm || typeof fm !== 'object') return;
         this.pendingTaskFrontmatterOverrides ||= new Map();
-        if (oldPath && oldPath !== file.path) this.pendingTaskFrontmatterOverrides.delete(oldPath);
+        if (oldPath && oldPath !== file.path) {
+            this.pendingTaskFrontmatterOverrides.delete(oldPath);
+            this.pendingExternalFrontmatterFallbacks?.delete(oldPath);
+        }
+        this.pendingExternalFrontmatterFallbacks?.delete(file.path);
         const snapshot = JSON.parse(JSON.stringify(fm));
         const expectedStates = expected && typeof expected === 'object'
             ? JSON.parse(JSON.stringify(expected))
@@ -1257,6 +1296,55 @@ class GanttView extends ItemView {
             expected: expectedStates,
             expiresAt: Date.now() + 15000
         });
+    }
+    findBoardTaskByPath(path) {
+        if (!path) return null;
+        const tnId = `tasknotes:${path}`;
+        const matches = (task) => task.file?.path === path || task.linkedFile?.path === path || task.id === tnId;
+        for (const task of this.board?.tasks || []) {
+            if (matches(task)) return task;
+        }
+        for (const project of this.board?.projects || []) {
+            for (const task of this.projectAllTasks(project)) {
+                if (matches(task)) return task;
+            }
+        }
+        return null;
+    }
+    recordExternalFrontmatterFallback(file, sourceFm, options = {}) {
+        if (!(file instanceof TFile) || !sourceFm || typeof sourceFm !== 'object') return;
+        this.pendingExternalFrontmatterFallbacks ||= new Map();
+        const snapshot = JSON.parse(JSON.stringify(sourceFm));
+        const fields = this.taskNotesFields();
+        const taskNotesSettings = this.app.plugins?.plugins?.[TASKNOTES_PLUGIN_ID]?.settings || this.tn || {};
+        if (options.updateTitleFromFilename && taskNotesSettings.storeTitleInFilename) {
+            snapshot[fields.title] = file.basename;
+        }
+        this.pendingExternalFrontmatterFallbacks.set(file.path, {
+            fm: snapshot,
+            expiresAt: Date.now() + 15000
+        });
+    }
+    synthesizeFrontmatterFromTaskNotesInfo(file, taskInfo) {
+        if (!(file instanceof TFile) || !taskInfo || typeof taskInfo !== 'object') return null;
+        const fields = this.taskNotesFields();
+        const settings = this.app.plugins?.plugins?.[TASKNOTES_PLUGIN_ID]?.settings || this.tn || {};
+        const fm = {};
+        if (taskInfo.title) fm[fields.title] = taskInfo.title;
+        if (taskInfo.status) fm[fields.status] = taskInfo.status;
+        if (taskInfo.priority) fm[fields.priority] = taskInfo.priority;
+        if (taskInfo.scheduled) fm[fields.scheduled] = taskInfo.scheduled;
+        if (taskInfo.due) fm[fields.due] = taskInfo.due;
+        if (taskInfo.completedDate) fm[fields.completedDate] = taskInfo.completedDate;
+        if (taskInfo.timeEstimate != null) fm[fields.timeEstimate] = taskInfo.timeEstimate;
+        if (Array.isArray(taskInfo.projects) && taskInfo.projects.length) fm[fields.projects] = taskInfo.projects.slice();
+        if (Array.isArray(taskInfo.tags) && taskInfo.tags.length) fm.tags = taskInfo.tags.slice();
+        else if (settings.taskIdentificationMethod === 'property' && settings.taskPropertyName && settings.taskPropertyValue != null) {
+            fm[settings.taskPropertyName] = settings.taskPropertyValue;
+        } else if (settings.taskTag || settings.taskIdentificationMethod === 'tag') {
+            fm.tags = [String(settings.taskTag || 'task')];
+        }
+        return Object.keys(fm).length ? fm : null;
     }
     reconcileTaskFrontmatterOverride(file, cachedFm = null) {
         if (!(file instanceof TFile) || !this.pendingTaskFrontmatterOverrides?.size) return false;
@@ -1277,25 +1365,43 @@ class GanttView extends ItemView {
     }
     resolveTaskFrontmatter(file, cachedFm = null) {
         const override = this.pendingTaskFrontmatterOverrides?.get(file.path);
-        if (!override) return cachedFm;
-        if (override.expiresAt < Date.now()) {
-            this.pendingTaskFrontmatterOverrides.delete(file.path);
-            return cachedFm;
+        if (override) {
+            if (override.expiresAt < Date.now()) {
+                this.pendingTaskFrontmatterOverrides.delete(file.path);
+            } else if (cachedFm && typeof cachedFm === 'object') {
+                this.pendingExternalFrontmatterFallbacks?.delete(file.path);
+                const entries = Object.entries(override.expected || {});
+                if (entries.every(([key, state]) => sameFieldState(fieldState(cachedFm, key), state))) {
+                    this.pendingTaskFrontmatterOverrides.delete(file.path);
+                    return cachedFm;
+                }
+                const merged = { ...cachedFm };
+                for (const [key, state] of entries) {
+                    if (state.exists) merged[key] = JSON.parse(JSON.stringify(state.value));
+                    else delete merged[key];
+                }
+                return merged;
+            } else {
+                return JSON.parse(JSON.stringify(override.fm));
+            }
         }
         if (cachedFm && typeof cachedFm === 'object') {
-            const entries = Object.entries(override.expected || {});
-            if (entries.every(([key, state]) => sameFieldState(fieldState(cachedFm, key), state))) {
-                this.pendingTaskFrontmatterOverrides.delete(file.path);
-                return cachedFm;
-            }
-            const merged = { ...cachedFm };
-            for (const [key, state] of entries) {
-                if (state.exists) merged[key] = JSON.parse(JSON.stringify(state.value));
-                else delete merged[key];
-            }
-            return merged;
+            this.pendingExternalFrontmatterFallbacks?.delete(file.path);
+            return cachedFm;
         }
-        return JSON.parse(JSON.stringify(override.fm));
+        const taskNotesCache = this.app.plugins?.plugins?.[TASKNOTES_PLUGIN_ID]?.cacheManager;
+        const liveTaskInfo = taskNotesCache?.getCachedTaskInfoSync?.(file.path) || null;
+        const synthesized = this.synthesizeFrontmatterFromTaskNotesInfo(file, liveTaskInfo);
+        if (synthesized) return synthesized;
+        const fallback = this.pendingExternalFrontmatterFallbacks?.get(file.path);
+        if (fallback) {
+            if (fallback.expiresAt < Date.now()) {
+                this.pendingExternalFrontmatterFallbacks.delete(file.path);
+                return null;
+            }
+            return JSON.parse(JSON.stringify(fallback.fm));
+        }
+        return null;
     }
     isKnownBoardFile(path) {
         if (!path) return false;
@@ -1343,10 +1449,11 @@ class GanttView extends ItemView {
         if (this.closed || !(file instanceof TFile) || !file.path.endsWith('.md')) return;
         const fm = cache?.frontmatter || this.getLinkedFrontmatter(file);
         const reconciled = this.reconcileTaskFrontmatterOverride(file, fm);
+        const hadFallback = !!(fm && this.pendingExternalFrontmatterFallbacks?.delete(file.path));
         const wasPendingCreate = this.pendingCreatedPaths?.has(file.path);
         if (wasPendingCreate && fm) this.pendingCreatedPaths.delete(file.path);
         if (this.isInternalWrite(file)) return;
-        if (this.isRelevantGanttFile(file, fm) || reconciled) {
+        if (this.isRelevantGanttFile(file, fm) || reconciled || hadFallback) {
             if (this.hasUnresolvedProjectLinks(file, fm)) this.pendingMetadataResolvedRender = true;
             this.scheduleRender();
         } else if (wasPendingCreate && !fm) {
@@ -1367,6 +1474,22 @@ class GanttView extends ItemView {
                 const fm = this.getLinkedFrontmatter(file);
                 if (fm) this.pendingCreatedPaths.delete(path);
                 if (!this.isInternalWrite(file) && this.isRelevantGanttFile(file, fm)) shouldRender = true;
+            }
+        }
+        if (this.pendingExternalFrontmatterFallbacks?.size) {
+            const now = Date.now();
+            for (const [path, entry] of [...this.pendingExternalFrontmatterFallbacks.entries()]) {
+                const file = this.app.vault.getAbstractFileByPath(path);
+                if (!(file instanceof TFile) || entry.expiresAt <= now) {
+                    this.pendingExternalFrontmatterFallbacks.delete(path);
+                    shouldRender = true;
+                    continue;
+                }
+                const fm = this.getLinkedFrontmatter(file);
+                if (fm) {
+                    this.pendingExternalFrontmatterFallbacks.delete(path);
+                    if (!this.isInternalWrite(file)) shouldRender = true;
+                }
             }
         }
         if (shouldRender) this.scheduleRender();
@@ -1457,6 +1580,7 @@ class GanttView extends ItemView {
         this.internalWriteCounts.clear();
         this.pendingTaskDateOverrides.clear();
         this.pendingTaskFrontmatterOverrides?.clear();
+        this.pendingExternalFrontmatterFallbacks?.clear();
         this.pendingCreatedPaths?.clear();
         this.pendingMetadataResolvedRender = false;
         this.projectPopoverState = null;
@@ -5610,48 +5734,55 @@ class GanttView extends ItemView {
             }
             for (const task of tasks) {
                 const row = el(list, 'div', 'hg-project-task-row');
-                row.toggleClass('is-done', task.done === true);
-                const check = el(row, 'button', 'hg-project-task-state', task.done ? '✓' : '');
+                const check = el(row, 'button', 'hg-project-task-state');
                 check.type = 'button';
                 check.setAttribute('role', 'checkbox');
-                check.setAttribute('aria-checked', String(task.done === true));
-                check.setAttribute('aria-label', `${task.done ? '取消完成' : '标记完成'} ${task.title || '未命名任务'}`);
-                check.setAttribute('title', task.done ? '取消完成' : '标记完成');
+                const main = el(row, 'button', 'hg-project-task-main');
+                main.type = 'button';
+                main.setAttribute('title', `编辑任务：${task.title || '未命名任务'}`);
+                main.setAttribute('aria-label', `编辑任务 ${task.title || '未命名任务'}`);
+                const titleEl = el(main, 'span', 'hg-project-task-title', task.title || '未命名任务');
+                const date = task.dueDate || task.scheduledDate || '';
+                if (date) el(main, 'span', 'hg-project-task-date', date);
+                const applyRowDoneState = (doneState) => {
+                    const isDone = doneState === true;
+                    row.toggleClass('is-done', isDone);
+                    titleEl.toggleClass('is-done', isDone);
+                    row.setAttribute('data-done', String(isDone));
+                    titleEl.setAttribute('data-done', String(isDone));
+                    check.textContent = isDone ? '✓' : '';
+                    check.setAttribute('aria-checked', String(isDone));
+                    check.setAttribute('aria-label', `${isDone ? '取消完成' : '标记完成'} ${task.title || '未命名任务'}`);
+                    check.setAttribute('title', isDone ? '取消完成' : '标记完成');
+                };
+                applyRowDoneState(task.done === true);
                 check.addEventListener?.('click', async (evt) => {
                     evt.preventDefault();
                     evt.stopPropagation();
                     if (check.disabled) return;
-                    const nextDone = !task.done;
+                    const prevDone = task.done === true;
+                    const nextDone = !prevDone;
                     check.disabled = true;
-                    row.toggleClass('is-done', nextDone);
-                    check.textContent = nextDone ? '✓' : '';
-                    check.setAttribute('aria-checked', String(nextDone));
-                    check.setAttribute('aria-label', `${nextDone ? '取消完成' : '标记完成'} ${task.title || '未命名任务'}`);
-                    check.setAttribute('title', nextDone ? '取消完成' : '标记完成');
+                    applyRowDoneState(nextDone);
                     try {
                         const ok = typeof options.onToggleTask === 'function'
                             ? await options.onToggleTask(task, nextDone, currentProject)
                             : await this.withPageScrollPreserved(() => this.updateTask(task, { done: nextDone }, { preserveProjectPopover: true }));
                         if (ok === false) {
-                            row.toggleClass('is-done', task.done === true);
-                            check.textContent = task.done ? '✓' : '';
-                            check.setAttribute('aria-checked', String(task.done === true));
-                            check.setAttribute('aria-label', `${task.done ? '取消完成' : '标记完成'} ${task.title || '未命名任务'}`);
-                            check.setAttribute('title', task.done ? '取消完成' : '标记完成');
+                            applyRowDoneState(prevDone);
                         } else {
                             task.done = nextDone;
+                            applyRowDoneState(nextDone);
+                            const nextDoneCount = tasks.filter((item) => item.done === true).length;
+                            countEl.setAttribute('title', `已完成 ${nextDoneCount} / 共 ${tasks.length} 项`);
                         }
+                    } catch (err) {
+                        applyRowDoneState(prevDone);
+                        throw err;
                     } finally {
                         check.disabled = false;
                     }
                 });
-                const main = el(row, 'button', 'hg-project-task-main');
-                main.type = 'button';
-                main.setAttribute('title', `编辑任务：${task.title || '未命名任务'}`);
-                main.setAttribute('aria-label', `编辑任务 ${task.title || '未命名任务'}`);
-                el(main, 'span', 'hg-project-task-title', task.title || '未命名任务');
-                const date = task.dueDate || task.scheduledDate || '';
-                if (date) el(main, 'span', 'hg-project-task-date', date);
                 main.addEventListener?.('click', (evt) => {
                     evt.preventDefault();
                     evt.stopPropagation();

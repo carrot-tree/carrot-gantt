@@ -3370,14 +3370,18 @@
   text-decoration: none;
 }
 
-.hg-project-task-row.is-done .hg-project-task-title {
-  color: var(--text-muted);
-  text-decoration: line-through;
-  text-decoration-thickness: 1.4px;
+.hg-project-task-row.is-done .hg-project-task-title,
+.hg-project-task-title.is-done {
+  color: color-mix(in srgb, var(--text-muted) 72%, transparent);
+  font-weight: 450;
+  text-decoration-line: line-through !important;
+  text-decoration-color: color-mix(in srgb, var(--text-normal) 72%, transparent) !important;
+  text-decoration-thickness: 1.6px !important;
+  text-decoration-skip-ink: none;
 }
 
 .hg-project-task-row.is-done .hg-project-task-date {
-  opacity: .72;
+  opacity: .68;
 }
 
 .hg-project-task-date {
