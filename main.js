@@ -4038,7 +4038,19 @@ class GanttView extends ItemView {
                 return { scheduled: nextStart, timeEstimate: durationMinutes };
         }
     }
-    bindTaskNotesDueMarkerDrag(marker, project, task, rowLabel, range, cellWidth) {
+    dueMarkerPosition(dueIdx, startIdx, endIdx, barWidth, cellWidth, topOffset, index) {
+        const barLeft = startIdx * cellWidth + 4;
+        const barRight = barLeft + barWidth;
+        const barTop = topOffset + index * 42;
+        const centerX = dueIdx * cellWidth + cellWidth / 2;
+        const onBar = centerX >= barLeft - 4 && centerX <= barRight + 4;
+        const left = onBar && dueIdx === startIdx && startIdx === endIdx
+            ? barRight - 2
+            : centerX;
+        const top = onBar ? barTop + 1 : barTop + 15;
+        return { left, top, onBar };
+    }
+    bindTaskNotesDueMarkerDrag(marker, project, task, rowLabel, range, cellWidth, layout = null) {
         let moved = false;
         marker.addEventListener('click', (evt) => {
             evt.stopPropagation();
@@ -4065,7 +4077,14 @@ class GanttView extends ItemView {
                 if (Math.abs(pixelDelta) > 3) moved = true;
                 const nextIdx = clamp(originalIdx + delta, 0, range.days - 1);
                 latestDue = toYmd(addDays(range.start, nextIdx));
-                marker.style.left = `${nextIdx * cellWidth + cellWidth / 2}px`;
+                if (layout) {
+                    const pos = this.dueMarkerPosition(nextIdx, layout.startIdx, layout.endIdx, layout.barWidth, cellWidth, layout.topOffset, layout.index);
+                    marker.toggleClass('is-on-bar', pos.onBar);
+                    marker.style.left = `${pos.left}px`;
+                    marker.style.top = `${pos.top}px`;
+                } else {
+                    marker.style.left = `${nextIdx * cellWidth + cellWidth / 2}px`;
+                }
                 if (labelMeta) labelMeta.textContent = `截止 ${latestDue}`;
             };
             let finished = false;
@@ -4145,15 +4164,17 @@ class GanttView extends ItemView {
             const dueIdx = diffDays(range.start, parseDate(task.dueDate));
             if (dueIdx >= 0 && dueIdx < range.days) {
                 const marker = el(track, 'span', 'hg-task-due-marker');
+                const markerPos = this.dueMarkerPosition(dueIdx, startIdx, endIdx, barWidth, cellWidth, topOffset, index);
                 marker.toggleClass('is-overdue', overdue);
-                marker.style.top = `${topOffset + index * 42 + 17}px`;
-                marker.style.left = `${dueIdx * cellWidth + cellWidth / 2}px`;
+                marker.toggleClass('is-on-bar', markerPos.onBar);
+                marker.style.top = `${markerPos.top}px`;
+                marker.style.left = `${markerPos.left}px`;
                 marker.style.setProperty('--project-color', project.color);
                 marker.setAttribute('title', `${task.title} · TaskNotes due：${task.dueDate} · 拖拽只修改 due`);
                 marker.setAttribute('role', 'button');
                 marker.setAttribute('tabindex', '0');
                 marker.setAttribute('aria-label', `${task.title} 截止于 ${task.dueDate}`);
-                this.bindTaskNotesDueMarkerDrag(marker, project, task, rowLabel, range, cellWidth);
+                this.bindTaskNotesDueMarkerDrag(marker, project, task, rowLabel, range, cellWidth, { startIdx, endIdx, barWidth, topOffset, index });
                 activateOnKeyboard(marker, (evt) => this.openTaskPopover(project, task, marker, evt));
             }
         }

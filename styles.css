@@ -322,6 +322,7 @@
    while wider bars use their full width. Keep pointer-events disabled on the
    text layer so resize handles and nearby due diamonds remain directly usable. */
 .hg-task-bar {
+  z-index: 3;
   height: 30px;
   border-radius: 11px;
   overflow: visible;
@@ -345,10 +346,24 @@
   box-shadow: none;
   color: var(--text-normal);
   font-size: 0.7rem;
+  text-shadow:
+    0 0 2px color-mix(in srgb, var(--hg-home-surface, var(--background-primary)) 88%, transparent),
+    0 0 1px color-mix(in srgb, var(--hg-home-surface, var(--background-primary)) 94%, transparent);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
+}
+/* Keep the resize hit zone active while hiding the resting vertical tick so it
+   never cuts across overflowing task labels on narrow bars; reveal on hover/drag. */
+.hg-task-bar .hg-resize::after {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.hg-task-bar:hover .hg-resize::after,
+.hg-task-bar:focus-visible .hg-resize::after,
+.hg-task-bar.is-dragging .hg-resize::after {
+  opacity: 1;
 }
 .hg-task-bar:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--project-color) 78%, var(--text-normal));
@@ -415,7 +430,6 @@
   color: color-mix(in srgb, var(--text-normal) 68%, transparent);
   text-decoration: line-through;
   text-decoration-thickness: 1.5px;
-  text-shadow: none;
   font-weight: 650;
 }
 .hg-done-mark {
@@ -1307,7 +1321,7 @@
 
 .hg-task-due-marker {
   position: absolute;
-  z-index: 4;
+  z-index: 2;
   width: 10px;
   height: 10px;
   margin: -5px 0 0 -5px;
@@ -1322,18 +1336,27 @@
   transition: transform 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
 }
 
+.hg-task-due-marker.is-on-bar {
+  z-index: 4;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+}
+
 .hg-task-due-marker:hover {
+  z-index: 5;
   transform: rotate(45deg) scale(1.18);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--project-color) 24%, transparent);
 }
 .hg-task-due-marker.is-overdue { border-color: var(--text-error); }
 .hg-task-due-marker:focus-visible {
+  z-index: 5;
   outline: 2px solid var(--project-color);
   outline-offset: 4px;
 }
 
 .hg-task-due-marker.is-dragging {
-  z-index: 8;
+  z-index: 5;
   cursor: grabbing;
   touch-action: none;
   transform: rotate(45deg) scale(1.24);
@@ -1526,9 +1549,16 @@
   box-shadow: none;
 }
 
-.hg-task-due-marker,
-.hg-task-due-marker.is-dragging {
+.hg-task-due-marker {
+  z-index: 2;
+}
+.hg-task-due-marker.is-on-bar {
   z-index: 4;
+}
+.hg-task-due-marker:hover,
+.hg-task-due-marker:focus-visible,
+.hg-task-due-marker.is-dragging {
+  z-index: 5;
 }
 
 /* One control language for the card toolbar and each project's add button. */
@@ -2205,10 +2235,31 @@
   top: 50%;
   right: 3px;
   width: 20px;
-  height: 24px;
+  height: 22px;
   transform: translateY(-50%);
+  border: 1px solid transparent;
   border-radius: 6px;
+  background: transparent;
   color: color-mix(in srgb, var(--project-color) 55%, var(--text-muted));
+  opacity: 0;
+  transition: opacity 120ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+.hg-task-bar:hover .hg-task-order-handle,
+.hg-task-bar:focus-visible .hg-task-order-handle,
+.hg-task-bar.is-task-order-dragging .hg-task-order-handle,
+.hg-task-order-handle:focus-visible {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--project-color) 28%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--hg-home-surface, var(--background-primary)) 92%, transparent);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--background-modifier-box-shadow, #000) 14%, transparent);
+}
+
+.hg-task-bar:hover .hg-task-order-handle:hover,
+.hg-task-order-handle:focus-visible {
+  border-color: color-mix(in srgb, var(--project-color) 52%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--project-color) 16%, var(--hg-home-surface, var(--background-primary)));
+  color: var(--project-color, var(--hg-accent));
 }
 
 .hg-task-order-handle svg {

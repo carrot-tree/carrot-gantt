@@ -190,7 +190,6 @@ test('scheduled tasks with nearby due diamonds (0, 1, 2 days) render titles insi
     const env = createRenderEnv();
     const cellWidth = 58;
     const cases = [
-        { id: 'same-day', title: '同日排期截止核对清单', scheduled: '2026-12-09', due: '2026-12-09', dueIdx: 8 },
         { id: 'gap-1d', title: '剪辑粗剪与精剪调色导出成片', scheduled: '2026-12-13', due: '2026-12-14', dueIdx: 13 },
         { id: 'gap-2d', title: '优化开箱引导与新手首次打开体验', scheduled: '2026-12-10', due: '2026-12-12', dueIdx: 11 }
     ];
@@ -212,8 +211,56 @@ test('scheduled tasks with nearby due diamonds (0, 1, 2 days) render titles insi
 
         const markers = track.findByClass('hg-task-due-marker');
         assert.equal(markers.length, 1, 'due diamond still renders');
+        assert.equal(markers[0].hasClass('is-on-bar'), false, 'off-bar diamond floats on its due column');
         assert.equal(markers[0].style.left, `${item.dueIdx * cellWidth + cellWidth / 2}px`);
+        assert.equal(markers[0].style.top, `${14 + index * 42 + 15}px`);
     });
+});
+
+test('same-day and in-bar due diamonds perch on the bar top border and transition cleanly while dragging', async () => {
+    const env = createRenderEnv();
+    const cellWidth = 58;
+    const track = new env.DomNode('div');
+    const sameDay = env.makeTask('same-day', {
+        title: '同日排期截止核对清单',
+        scheduled: '2026-12-09',
+        due: '2026-12-09'
+    });
+    env.view.renderTaskBar(env.project, sameDay, 0, env.rowLabel, track, env.range, cellWidth, 14);
+
+    const bar = track.findByClass('hg-task-bar')[0];
+    const title = bar.findByClass('hg-bar-title')[0];
+    const marker = track.findByClass('hg-task-due-marker')[0];
+    const barLeft = 8 * cellWidth + 4;
+    const barWidth = cellWidth - 8;
+    assert.equal(title.style.paddingLeft, '', 'same-day task title still starts cleanly inside bar');
+    assert.equal(marker.hasClass('is-on-bar'), true, 'same-day due marker uses on-bar corner placement');
+    assert.equal(marker.style.left, `${barLeft + barWidth - 2}px`, 'same-day diamond pins to top-right corner of 1-day bar');
+    assert.equal(marker.style.top, `${14 + 1}px`, 'same-day diamond perches on top border above text');
+
+    // Dragging off the bar transitions marker from on-bar corner to floating row center, then commits
+    marker.dispatch('pointerdown', { clientX: 200 });
+    env.mockWindow.dispatch('pointermove', { clientX: 200 + cellWidth });
+    assert.equal(marker.hasClass('is-on-bar'), false, 'moving off bar clears is-on-bar');
+    assert.equal(marker.style.left, `${9 * cellWidth + cellWidth / 2}px`);
+    assert.equal(marker.style.top, `${14 + 15}px`);
+    env.mockWindow.dispatch('pointerup', { clientX: 200 + cellWidth });
+    await Promise.resolve();
+    assert.deepEqual(env.updates[0].patch, { due: '2026-12-10' });
+
+    // Multi-day bar with in-bar due date perches on top border at that day's column center
+    const multiTrack = new env.DomNode('div');
+    const multiTask = env.makeTask('multi-in-bar', {
+        title: '跨多日任务中间截止',
+        scheduled: '2026-12-07',
+        timeEstimate: 5 * 1440,
+        due: '2026-12-09'
+    });
+    env.view.renderTaskBar(env.project, multiTask, 0, env.rowLabel, multiTrack, env.range, cellWidth, 14);
+    const multiMarker = multiTrack.findByClass('hg-task-due-marker')[0];
+    assert.equal(multiMarker.hasClass('is-on-bar'), true);
+    assert.equal(multiMarker.style.left, `${8 * cellWidth + cellWidth / 2}px`);
+    assert.equal(multiMarker.style.top, `${14 + 1}px`);
 });
 
 test('completed task with nearby due diamond keeps checkmark and title together inside the bar', () => {
@@ -309,8 +356,9 @@ test('CSS rules enforce unified inline ellipsis, wide-bar full width, done spaci
     assert.ok(!MAIN_SOURCE.includes('markerOffset'), 'due-marker label avoidance must be removed from main.js');
     assert.ok(!MAIN_SOURCE.includes("toggleClass('is-short'"), 'obsolete 150px is-short cliff must be removed');
 
-    // Task bar allows title overflow while keeping progress fill clipped to the bar
+    // Task bar allows title overflow while keeping progress fill clipped to the bar and painting above floating diamonds
     const taskBarBlock = /\.hg-task-bar\s*\{[^}]*\}/.exec(STYLES_SOURCE)?.[0] || '';
+    assert.match(taskBarBlock, /z-index:\s*3;/);
     assert.match(taskBarBlock, /overflow:\s*visible;/);
 
     const progressBlock = /\.hg-task-bar\s+\.hg-bar-progress\s*\{[^}]*\}/.exec(STYLES_SOURCE)?.[0] || '';
@@ -328,6 +376,14 @@ test('CSS rules enforce unified inline ellipsis, wide-bar full width, done spaci
     assert.match(titleBlock, /background:\s*transparent;/);
     assert.match(titleBlock, /pointer-events:\s*none;/);
 
+    // Resize tick stays hidden at rest so it never cuts across overflowing labels, revealing on hover/focus/drag
+    assert.match(STYLES_SOURCE, /\.hg-task-bar\s+\.hg-resize::after\s*\{[^}]*opacity:\s*0;/);
+    assert.match(STYLES_SOURCE, /\.hg-task-bar:hover\s+\.hg-resize::after[\s\S]*?opacity:\s*1;/);
+
+    // Manual sort order handle stays hidden at rest and reveals a frosted capsule on bar hover/focus/drag
+    assert.match(STYLES_SOURCE, /\.hg-task-order-handle\s*\{[^}]*opacity:\s*0;/);
+    assert.match(STYLES_SOURCE, /\.hg-task-bar:hover\s+\.hg-task-order-handle[\s\S]*?opacity:\s*1;/);
+
     // Ensure no trailing .hg-task-bar .hg-bar-title { max-width: 100%; } override remains
     assert.ok(!/\.hg-task-bar\s+\.hg-bar-title\s*\{\s*max-width:\s*100%;\s*\}/.test(STYLES_SOURCE),
         'stale max-width: 100% override must not truncate narrow bars');
@@ -338,8 +394,10 @@ test('CSS rules enforce unified inline ellipsis, wide-bar full width, done spaci
     assert.match(doneTitleBlock, /text-decoration:\s*line-through;/);
     assert.match(STYLES_SOURCE, /\.hearth-gantt-view\.is-mobile-narrow\s+\.hg-task-bar\.is-done\s+\.hg-bar-title\s*\{[^}]*padding-left:\s*20px;/);
 
-    // Due diamond stays above task bar (z-index 4 > 2) and accepts pointer events directly
+    // Due diamond layering: floating (2) < task bar text (3) < on-bar corner badge (4) < hover/dragging (5), always pointer-events: auto
     const dueMarkerBlock = /\.hg-task-due-marker\s*\{[^}]*\}/.exec(STYLES_SOURCE)?.[0] || '';
-    assert.match(dueMarkerBlock, /z-index:\s*4;/);
+    assert.match(dueMarkerBlock, /z-index:\s*2;/);
     assert.match(dueMarkerBlock, /pointer-events:\s*auto;/);
+    assert.match(STYLES_SOURCE, /\.hg-task-due-marker\.is-on-bar\s*\{[^}]*z-index:\s*4;/);
+    assert.match(STYLES_SOURCE, /\.hg-task-due-marker:hover,[\s\S]*?\.hg-task-due-marker\.is-dragging\s*\{[^}]*z-index:\s*5;/);
 });
