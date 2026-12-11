@@ -2439,25 +2439,23 @@
 .carrot-gantt-project-create-modal .modal-content {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  max-height: min(720px, calc(100vh - 120px));
+  gap: 11px;
+  max-height: min(700px, calc(100vh - 110px));
   overflow-y: auto;
+  padding-top: 2px;
   container-type: inline-size;
 }
 
-.carrot-gantt-project-create-modal {
-  width: min(620px, calc(100vw - 32px));
+.carrot-gantt-project-create-modal .modal-content > * {
+  flex: 0 0 auto;
 }
 
-.carrot-gantt-project-create-modal .hg-project-create-desc {
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--interactive-accent) 24%, var(--background-modifier-border));
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--interactive-accent) 9%, var(--background-primary));
-  color: var(--text-muted);
-  font-size: .82rem;
-  line-height: 1.5;
+.modal-container .modal.carrot-gantt-project-create-modal,
+.carrot-gantt-project-create-modal {
+  --modal-width: min(504px, calc(100vw - 32px));
+  --modal-max-width: min(504px, calc(100vw - 32px));
+  width: min(504px, calc(100vw - 32px)) !important;
+  max-width: min(504px, calc(100vw - 32px)) !important;
 }
 
 .carrot-gantt-project-create-modal .hg-project-create-field {
@@ -2473,59 +2471,42 @@
 .carrot-gantt-project-create-modal .hg-project-create-grid .hg-field,
 .carrot-gantt-project-create-modal .hg-project-create-color-field,
 .carrot-gantt-project-create-modal .hg-project-create-notes-field {
+  min-width: 0;
   margin: 0;
 }
 
-.carrot-gantt-project-create-modal .hg-project-task-time {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 11px 12px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--background-secondary) 72%, transparent);
+.carrot-gantt-project-create-modal .hg-field > span {
+  font-size: .74rem;
+  font-weight: 700;
+  color: var(--text-muted);
 }
 
-.carrot-gantt-project-create-modal .hg-project-task-time-title {
-  color: var(--text-normal);
-  font-size: .8rem;
-  font-weight: 780;
-}
-
-.carrot-gantt-project-create-modal .hg-project-task-time-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.carrot-gantt-project-create-modal .hg-project-task-time-grid .hg-field {
-  min-width: 0;
-  margin: 0 !important;
+.carrot-gantt-project-create-modal .hg-input {
+  height: 36px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  font-size: .82rem;
 }
 
 .carrot-gantt-project-create-modal input.hg-project-date-input[type="date"] {
   width: 100% !important;
   min-width: 0 !important;
-  height: 34px !important;
-  min-height: 34px !important;
-  padding: 5px 9px !important;
-  font-size: .76rem !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 5px 34px 5px 10px !important;
+  font-size: .78rem !important;
   line-height: normal !important;
   font-variant-numeric: tabular-nums;
   box-sizing: border-box !important;
+  direction: ltr !important;
+  text-align: left !important;
+  appearance: none !important;
 }
 
 .carrot-gantt-project-create-modal .hg-project-date-control {
   position: relative;
   display: block;
   min-width: 0;
-}
-
-.carrot-gantt-project-create-modal input.hg-project-date-input[type="date"] {
-  direction: ltr !important;
-  text-align: left !important;
-  padding-right: 34px !important;
-  appearance: none !important;
 }
 
 .carrot-gantt-project-create-modal input.hg-project-date-input[type="date"]::-webkit-datetime-edit,
@@ -2569,27 +2550,25 @@
   height: 14px;
 }
 
-.carrot-gantt-project-create-modal .hg-project-task-time-hint {
-  color: var(--text-muted);
-  font-size: .69rem;
-  line-height: 1.45;
-}
-
 .carrot-gantt-project-create-modal .hg-project-create-color-field {
-  padding-inline: 3px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 2px;
 }
 
 .carrot-gantt-project-create-modal .hg-project-create-colors {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
-  padding: 5px 4px 6px;
+  gap: 10px;
+  padding: 3px 2px;
 }
 
 .carrot-gantt-project-create-modal .hg-project-create-color {
-  width: 26px;
-  height: 26px;
-  flex: 0 0 26px;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
   padding: 0;
   border: 2px solid var(--background-primary);
   border-radius: 50%;
@@ -2597,12 +2576,17 @@
   background: var(--preset-color);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--preset-color) 48%, var(--background-modifier-border));
   cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.carrot-gantt-project-create-modal .hg-project-create-color:hover {
+  transform: scale(1.08);
 }
 
 .carrot-gantt-project-create-modal .hg-project-create-color.is-selected {
   box-shadow:
     0 0 0 2px var(--background-primary),
-    0 0 0 4px color-mix(in srgb, var(--preset-color) 82%, var(--text-normal));
+    0 0 0 4px color-mix(in srgb, var(--preset-color) 85%, var(--text-normal));
 }
 
 .carrot-gantt-project-create-modal .hg-project-create-color:focus-visible {
@@ -2612,71 +2596,159 @@
 }
 
 .carrot-gantt-project-create-modal .hg-project-create-notes-field textarea {
-  min-height: 64px;
+  height: auto;
+  min-height: 58px;
   resize: vertical;
+  line-height: 1.45;
+}
+
+.carrot-gantt-project-create-modal .hg-project-video-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--background-secondary) 78%, var(--background-primary));
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.carrot-gantt-project-create-modal .hg-project-video-card.is-checked {
+  border-color: color-mix(in srgb, var(--interactive-accent) 42%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--interactive-accent) 7%, var(--background-secondary));
 }
 
 .carrot-gantt-project-create-modal .hg-project-video-field {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 11px 12px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 12px;
-  background: var(--background-secondary);
+  padding: 10px 12px;
+  margin: 0;
   cursor: pointer;
 }
 
 .carrot-gantt-project-create-modal .hg-project-video-checkbox {
   flex: 0 0 auto;
-  margin: 2px 0 0;
+  margin: 3px 0 0;
+  accent-color: var(--interactive-accent);
 }
 
 .carrot-gantt-project-create-modal .hg-project-video-copy {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .carrot-gantt-project-create-modal .hg-project-video-title {
   color: var(--text-normal);
   font-size: .84rem;
-  font-weight: 750;
+  font-weight: 740;
+  line-height: 1.35;
 }
 
 .carrot-gantt-project-create-modal .hg-project-video-desc {
   color: var(--text-muted);
-  font-size: .74rem;
-  line-height: 1.45;
+  font-size: .73rem;
+  line-height: 1.4;
+}
+
+.carrot-gantt-project-create-modal .hg-project-video-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px 11px;
+  border-top: 1px solid color-mix(in srgb, var(--interactive-accent) 18%, var(--background-modifier-border));
+  overflow: visible;
+}
+
+.carrot-gantt-project-create-modal .hg-project-video-preview[hidden] {
+  display: none;
+}
+
+.carrot-gantt-project-create-modal .hg-project-video-stages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  line-height: 1.4;
+}
+
+.carrot-gantt-project-create-modal .hg-project-video-stage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 26%, var(--background-modifier-border));
+  background: var(--background-primary);
+  font-size: .7rem;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.carrot-gantt-project-create-modal .hg-project-video-stage-name {
+  color: var(--text-normal);
+  font-weight: 700;
+}
+
+.carrot-gantt-project-create-modal .hg-project-video-stage-date {
+  color: var(--text-muted);
+  font-size: .68rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.carrot-gantt-project-create-modal .hg-project-video-arrow {
+  color: var(--text-faint);
+  font-size: .7rem;
+  user-select: none;
+}
+
+.carrot-gantt-project-create-modal .hg-project-video-preview-note {
+  color: var(--text-muted);
+  font-size: .7rem;
+  line-height: 1.4;
 }
 
 .carrot-gantt-project-create-modal .hg-project-create-actions {
   display: flex !important;
+  flex-wrap: nowrap;
   justify-content: flex-end !important;
+  align-items: center;
   gap: 8px !important;
-  margin: 0 !important;
+  margin-top: 2px !important;
+  padding-top: 10px;
+  border-top: 1px solid var(--background-modifier-border);
 }
 
-.carrot-gantt-project-create-modal .hg-button {
+.carrot-gantt-project-create-modal .hg-project-create-actions .hg-button {
+  width: auto !important;
+  min-width: 78px;
+  flex: 0 0 auto;
   min-height: 34px;
-  padding: 6px 13px;
-  border: 1px solid color-mix(in srgb, var(--interactive-accent) 24%, var(--background-modifier-border));
-  border-radius: 10px;
+  padding: 6px 15px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 9px;
   background: var(--background-secondary);
   color: var(--text-normal);
-  font-weight: 720;
+  font-size: .82rem;
+  font-weight: 700;
   cursor: pointer;
 }
 
-.carrot-gantt-project-create-modal .hg-button:hover,
-.carrot-gantt-project-create-modal .hg-button:focus-visible {
-  border-color: color-mix(in srgb, var(--interactive-accent) 58%, var(--background-modifier-border));
-  background: color-mix(in srgb, var(--interactive-accent) 17%, var(--background-primary));
+.carrot-gantt-project-create-modal .hg-project-create-actions .hg-button:hover,
+.carrot-gantt-project-create-modal .hg-project-create-actions .hg-button:focus-visible {
+  border-color: color-mix(in srgb, var(--interactive-accent) 55%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-primary));
 }
 
-.carrot-gantt-project-create-modal .hg-primary {
+.carrot-gantt-project-create-modal .hg-project-create-actions .hg-primary {
   border-color: var(--interactive-accent);
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.carrot-gantt-project-create-modal .hg-project-create-actions .hg-primary:hover,
+.carrot-gantt-project-create-modal .hg-project-create-actions .hg-primary:focus-visible {
+  filter: brightness(1.04);
   background: var(--interactive-accent);
   color: var(--text-on-accent);
 }
@@ -2688,41 +2760,44 @@
   font-weight: 700;
 }
 
-@media (max-width: 560px) {
-  .carrot-gantt-project-create-modal .hg-project-create-grid,
-  .carrot-gantt-project-create-modal .hg-project-task-time-grid {
+@media (max-width: 400px) {
+  .carrot-gantt-project-create-modal .hg-project-create-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@container (max-width: 500px) {
-  .carrot-gantt-project-create-modal .hg-project-create-grid,
-  .carrot-gantt-project-create-modal .hg-project-task-time-grid {
+@container (max-width: 340px) {
+  .carrot-gantt-project-create-modal .hg-project-create-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-/* Workflow previews wrap both stage names and full vault-relative paths. */
-.carrot-gantt-project-create-modal .hg-workflow-preview {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: var(--font-ui-small);
-  line-height: 1.65;
-  max-height: 40vh;
-  overflow-y: auto;
-  padding: 8px 0;
-}
-.carrot-gantt-project-create-modal .hg-project-video-field[hidden] { display: none; }
-.carrot-gantt-project-create-modal .hg-popover-actions { flex-wrap: wrap; }
 .hg-unscheduled-task {
   position: absolute;
   left: 8px;
-  max-width: min(320px, calc(100% - 16px));
+  height: 30px;
+  max-width: min(280px, calc(100% - 16px));
+  padding: 0 11px;
+  border-radius: 11px;
+  border: 1px dashed color-mix(in srgb, var(--project-color, var(--hg-accent)) 56%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--project-color, var(--hg-accent)) 8%, var(--background-primary));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-muted);
-  font-size: var(--font-ui-small);
+  font-size: 0.72rem;
+  font-weight: 650;
+  cursor: pointer;
+  z-index: 2;
+}
+.hg-unscheduled-task:hover {
+  border-color: var(--project-color, var(--hg-accent));
+  color: var(--text-normal);
+  background: color-mix(in srgb, var(--project-color, var(--hg-accent)) 14%, var(--background-primary));
+}
+.hg-unscheduled-task.is-done {
+  opacity: .72;
+  text-decoration: line-through;
 }
 
 /* Archived projects: one collapsed group at the bottom of the chart. */
@@ -3074,4 +3149,377 @@
 .hearth-gantt-view .hg-task-bar.is-overdue:focus-visible {
   border-color: var(--text-error);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--text-error) 30%, transparent);
+}
+
+/* Streamlined Project Settings Popover */
+.hg-popover .hg-icon-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 0 !important;
+  line-height: 1 !important;
+}
+
+.hg-popover.hg-project-popover {
+  width: min(352px, calc(100% - 20px)) !important;
+  max-height: min(600px, calc(100% - 20px)) !important;
+  padding: 13px 14px 12px !important;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.hg-popover.hg-project-popover .hg-popover-header {
+  gap: 8px;
+  margin-bottom: 2px !important;
+  padding-bottom: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--project-color) 16%, var(--background-modifier-border));
+}
+
+.hg-popover.hg-project-popover .hg-popover-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .92rem;
+}
+
+.hg-popover.hg-project-popover .hg-field {
+  margin-bottom: 0 !important;
+}
+
+.hg-popover.hg-project-popover .hg-color-preset-field {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px !important;
+}
+
+.hg-popover.hg-project-popover .hg-color-presets {
+  gap: 7px !important;
+  padding: 3px 2px !important;
+}
+
+.hg-popover.hg-project-popover .hg-color-preset {
+  width: 21px !important;
+  height: 21px !important;
+  min-width: 21px !important;
+  min-height: 21px !important;
+  flex: 0 0 21px !important;
+  padding: 0 !important;
+  border: 2px solid var(--background-primary) !important;
+  border-radius: 50% !important;
+  background: var(--preset-color) !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--preset-color) 48%, var(--background-modifier-border)) !important;
+}
+
+.hg-popover.hg-project-popover .hg-color-preset.is-selected {
+  box-shadow:
+    0 0 0 2px var(--background-primary),
+    0 0 0 4px color-mix(in srgb, var(--preset-color) 85%, var(--text-normal)) !important;
+}
+
+.hg-popover.hg-project-popover .hg-color-preset.is-selected::after {
+  font-size: .62rem !important;
+  color: #fff;
+}
+
+.hg-project-task-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hg-project-task-heading-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.hg-project-task-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0 !important;
+  border: 1px solid color-mix(in srgb, var(--project-color) 34%, var(--background-modifier-border)) !important;
+  border-radius: 7px !important;
+  background: color-mix(in srgb, var(--project-color) 11%, var(--background-primary)) !important;
+  color: color-mix(in srgb, var(--project-color) 85%, var(--text-normal)) !important;
+  font-size: .86rem;
+  font-weight: 800;
+  line-height: 1;
+  box-shadow: none !important;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, transform 100ms ease;
+}
+
+.hg-project-task-add-btn[hidden] {
+  display: none !important;
+}
+
+.hg-project-task-add-btn svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.4;
+}
+
+.hg-project-task-add-btn:hover,
+.hg-project-task-add-btn:focus-visible {
+  border-color: var(--project-color) !important;
+  background: color-mix(in srgb, var(--project-color) 20%, var(--background-primary)) !important;
+  outline: none;
+}
+
+.hg-project-task-list {
+  max-height: 168px;
+  gap: 2px;
+  padding: 4px;
+}
+
+.hg-project-task-row {
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 6px;
+  min-height: 30px;
+  padding: 2px 4px;
+  transition: background 120ms ease;
+}
+
+.hg-project-task-row:hover {
+  background: color-mix(in srgb, var(--project-color) 10%, var(--background-modifier-hover)) !important;
+}
+
+.hg-project-task-state {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px !important;
+  height: 17px !important;
+  min-width: 17px !important;
+  min-height: 17px !important;
+  padding: 0 !important;
+  margin: 0;
+  border: 1.5px solid color-mix(in srgb, var(--project-color) 58%, var(--background-modifier-border)) !important;
+  border-radius: 5px !important;
+  background: var(--background-primary) !important;
+  color: var(--text-on-accent) !important;
+  font-size: .66rem !important;
+  font-weight: 900;
+  line-height: 1;
+  box-shadow: none !important;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, transform 100ms ease;
+}
+
+.hg-project-task-state:hover,
+.hg-project-task-state:focus-visible {
+  border-color: var(--project-color) !important;
+  background: color-mix(in srgb, var(--project-color) 16%, var(--background-primary)) !important;
+  outline: none;
+}
+
+.hg-project-task-row.is-done .hg-project-task-state {
+  border-color: var(--project-color) !important;
+  background: var(--project-color) !important;
+  color: #fff !important;
+}
+
+.hg-project-task-state:disabled {
+  opacity: .55;
+  cursor: wait;
+}
+
+.hg-project-task-main {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 4px !important;
+  margin: 0;
+  border: 0 !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: inherit !important;
+  font: inherit;
+  font-size: .78rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hg-project-task-main:hover .hg-project-task-title,
+.hg-project-task-main:focus-visible .hg-project-task-title {
+  color: color-mix(in srgb, var(--project-color) 75%, var(--text-normal));
+}
+
+.hg-project-task-main:focus-visible {
+  outline: 1.5px solid var(--project-color);
+  outline-offset: 1px;
+}
+
+.hg-project-task-row.is-done {
+  text-decoration: none;
+}
+
+.hg-project-task-row.is-done .hg-project-task-title {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.4px;
+}
+
+.hg-project-task-row.is-done .hg-project-task-date {
+  opacity: .72;
+}
+
+.hg-project-task-date {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: .68rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.hg-popover.hg-project-popover .hg-textarea {
+  min-height: 52px;
+  font-size: .78rem;
+  padding: 7px 9px;
+}
+
+.hg-project-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--background-modifier-border) 80%, transparent);
+}
+
+.hg-project-quick-btn {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 4px;
+  height: 27px !important;
+  min-height: 27px !important;
+  padding: 0 9px !important;
+  border: 1px solid color-mix(in srgb, var(--background-modifier-border) 88%, transparent) !important;
+  border-radius: 8px !important;
+  background: color-mix(in srgb, var(--background-secondary) 70%, var(--background-primary)) !important;
+  color: var(--text-normal) !important;
+  font-size: .73rem !important;
+  font-weight: 620 !important;
+  box-shadow: none !important;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hg-project-quick-btn:hover:not(:disabled),
+.hg-project-quick-btn:focus-visible {
+  border-color: color-mix(in srgb, var(--project-color) 46%, var(--background-modifier-border)) !important;
+  background: color-mix(in srgb, var(--project-color) 12%, var(--background-primary)) !important;
+  outline: none;
+}
+
+.hg-project-quick-btn:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+.hg-project-quick-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+}
+
+.hg-project-quick-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.hg-project-danger-disclosure {
+  border-radius: 9px;
+  border: 1px solid transparent;
+}
+
+.hg-project-danger-disclosure[open] {
+  padding: 6px 8px 8px;
+  border-color: color-mix(in srgb, var(--text-error) 22%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--text-error) 5%, transparent);
+}
+
+.hg-project-danger-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: .72rem;
+  font-weight: 650;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.hg-project-danger-summary::-webkit-details-marker {
+  display: none;
+}
+
+.hg-project-danger-summary::before {
+  content: '▸';
+  font-size: .68rem;
+  transition: transform 120ms ease;
+}
+
+.hg-project-danger-disclosure[open] .hg-project-danger-summary::before {
+  transform: rotate(90deg);
+}
+
+.hg-project-danger-summary:hover {
+  color: var(--text-error);
+}
+
+.hg-project-danger-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.hg-project-danger-list .hg-button {
+  width: auto !important;
+  min-height: 27px !important;
+  padding: 3px 9px !important;
+  border-radius: 8px !important;
+  font-size: .72rem !important;
+  font-weight: 640 !important;
+}
+
+.hg-project-danger-list .hg-danger-subtle {
+  border-color: color-mix(in srgb, var(--text-error) 24%, var(--background-modifier-border)) !important;
+  background: color-mix(in srgb, var(--text-error) 6%, var(--background-primary)) !important;
+  color: color-mix(in srgb, var(--text-error) 84%, var(--text-normal)) !important;
+}
+
+.hg-project-popover-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--background-modifier-border) 82%, transparent);
+}
+
+.hg-project-popover-footer .hg-button {
+  width: auto !important;
+  min-width: 68px;
+  min-height: 31px !important;
+  padding: 5px 14px !important;
+  border-radius: 9px !important;
+  font-size: .78rem !important;
+  font-weight: 700 !important;
 }

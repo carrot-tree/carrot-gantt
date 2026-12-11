@@ -140,6 +140,7 @@ class ProjectWorkflowService {
             if (actual.body !== record.body || JSON.stringify(withoutTitleUpdate(actual.fm)) !== JSON.stringify(withoutTitleUpdate(record.fm))) record.unsafe = true;
             record.text = actual.text; record.mtime = file.stat?.mtime;
         }
+        this.view.recordCommittedTaskFrontmatter?.(file, actual.fm);
         return file;
     }
     parentFields(type) {
@@ -248,10 +249,14 @@ class ProjectWorkflowService {
         title = String(title || '').trim();
         if (!title) throw new Error('请输入项目名称');
         const type = this.workflow(options);
+        const stageIds = options.autoCreate === false ? [] : PROJECT_WORKFLOWS[type].stages;
+        const hasStages = stageIds.length > 0;
+        const baseScheduled = dateOnly(options.scheduled) || (hasStages ? toYmd(new Date()) : '');
+        const dueDate = dateOnly(options.due);
         const parent = await this.createTask({ title,
             status: options.status || this.tn.settings.defaultTaskStatus,
             priority: options.priority || this.tn.settings.defaultTaskPriority,
-            scheduled: options.scheduled || undefined, due: options.due || undefined,
+            scheduled: baseScheduled || undefined, due: dueDate || undefined,
             details: `${options.notes || ''}\n\n## 目标\n\n${type === 'sponsored-video' ? '## 合作基本信息\n\n' : ''}## 当前卡点\n`, customFrontmatter: { ...this.parentFields(type), workflow_request_id: options.requestId, workflow_request_signature: options.signature },
             creationContext: 'carrot-gantt-project' }, tx);
         tx.parent = parent;
@@ -260,11 +265,22 @@ class ProjectWorkflowService {
         // cleanup of the enclosing transaction: while it is held, repair rejects instead of
         // adopting a stage file that a rollback is about to recycle.
         tx.releaseParentLock = this.holdParentLock(parent.path, `creating:${options.requestId}`);
-        const stages = options.autoCreate === false ? [] : PROJECT_WORKFLOWS[type].stages.map((id, index) => ({ id, title: WORKFLOW_STAGES[id].title, order: index + 1, candidates: [] }));
+        const stageDates = hasStages ? computeWorkflowStageDates(stageIds.length, baseScheduled, dueDate) : [];
+        const stages = stageIds.map((id, index) => ({
+            id,
+            title: WORKFLOW_STAGES[id].title,
+            order: index + 1,
+            scheduled: stageDates[index] || baseScheduled,
+            candidates: []
+        }));
         const children = await this.createStages(parent, type, title, options.priority || this.tn.settings.defaultTaskPriority, stages, tx);
         if (children.length) await this.writeLinks(parent, children, tx);
+        const repo = this.view.getTaskRepository?.();
+        repo?.invalidate?.(parent, null, 'gantt-project-create');
+        for (const child of children) if (child?.file) repo?.invalidate?.(child.file, null, 'gantt-project-create');
         await this.view.addProjectFromFile(parent, { ...options, title, silentNotice: true, workflowTransaction: tx });
-        new Notice(`已创建项目「${title}」及 ${children.length} 个阶段任务`);
+        this.view.plugin?.refreshCarrotHome?.();
+        new Notice(children.length ? `已创建项目「${title}」及 ${children.length} 个已排期阶段任务` : `已创建项目「${title}」`);
         return parent;
     }
     validateRegion(text) {
@@ -328,6 +344,7 @@ class ProjectWorkflowService {
             const definition = WORKFLOW_STAGES[stage.id];
             const taskTitle = `${stage.title}：${title}`;
             const child = await this.createTask({ title: taskTitle, status: this.initialStatus(), priority,
+                scheduled: stage.scheduled || undefined,
                 projects: [`[[${parent.path.replace(/\.md$/i, '')}]]`],
                 details: definition.body + (stage.id === 'publish' && type === 'sponsored-video' ? '\n- [ ] 数据回传\n- [ ] 结算到账证据（发布完成不等于到账）\n- [ ] 归档检查' : ''),
                 customFrontmatter: { workflow_stage: stage.id, workflow_order: stage.order }, creationContext: 'carrot-gantt-workflow' }, tx);
@@ -481,6 +498,24 @@ function taskNotesTimeline(scheduled, due, timeEstimate) {
         end,
         timelineMode
     };
+}
+
+function computeWorkflowStageDates(stageCount, scheduled, due, today = toYmd(new Date())) {
+    const count = Math.max(0, Number(stageCount) || 0);
+    if (!count) return [];
+    const baseDate = dateOnly(scheduled) || dateOnly(today) || toYmd(new Date());
+    const dueDate = dateOnly(due);
+    const base = parseDate(baseDate);
+    if (dueDate) {
+        const spanDays = diffDays(base, parseDate(dueDate));
+        if (spanDays >= 0) {
+            return Array.from({ length: count }, (_, index) => {
+                const offset = count > 1 ? Math.round((spanDays * index) / (count - 1)) : 0;
+                return toYmd(addDays(base, offset));
+            });
+        }
+    }
+    return Array.from({ length: count }, (_, index) => toYmd(addDays(base, index)));
 }
 
 function addDays(date, days) {
@@ -697,8 +732,7 @@ class ProjectTaskCreateModal extends Modal {
     onOpen() {
         this.modalEl.addClass('carrot-gantt-project-create-modal');
         this.titleEl.setText('新建项目');
-        const intro = el(this.contentEl, 'p', 'hg-project-create-desc', '设置项目的基础信息。项目本身会作为一条真实的 TaskNotes 任务创建，并显示在甘特图中。');
-        intro.setAttribute('role', 'note');
+
         const field = el(this.contentEl, 'label', 'hg-field hg-project-create-field');
         el(field, 'span', '', '项目名称');
         const input = el(field, 'input', 'hg-input');
@@ -706,24 +740,7 @@ class ProjectTaskCreateModal extends Modal {
         input.placeholder = '例如：搭建工作台';
         input.autocomplete = 'off';
 
-        const basics = el(this.contentEl, 'div', 'hg-project-create-grid');
-        const makeSelect = (parent, label, items, selected) => {
-            const selectField = el(parent, 'label', 'hg-field');
-            el(selectField, 'span', '', label);
-            const select = el(selectField, 'select', 'hg-input');
-            for (const item of items || []) {
-                const option = el(select, 'option', '', item.label || item.value);
-                option.value = item.value;
-            }
-            select.value = selected || items?.[0]?.value || '';
-            return select;
-        };
-        const statusInput = makeSelect(basics, '项目状态', this.formOptions.statuses, this.formOptions.defaultStatus);
-        const priorityInput = makeSelect(basics, '优先级', this.formOptions.priorities, this.formOptions.defaultPriority);
-
-        const taskTime = el(this.contentEl, 'section', 'hg-project-task-time');
-        el(taskTime, 'div', 'hg-project-task-time-title', 'TaskNotes 时间');
-        const dates = el(taskTime, 'div', 'hg-project-task-time-grid');
+        const dates = el(this.contentEl, 'div', 'hg-project-create-grid hg-project-dates-grid');
         const makeDate = (parent, label, value) => {
             const dateField = el(parent, 'label', 'hg-field');
             el(dateField, 'span', '', label);
@@ -742,14 +759,28 @@ class ProjectTaskCreateModal extends Modal {
             });
             return { input: date, picker };
         };
-        const scheduledField = makeDate(dates, '计划时间（scheduled）', this.formOptions.defaultScheduled);
-        const dueField = makeDate(dates, '截止时间（due）', this.formOptions.defaultDue);
+        const scheduledField = makeDate(dates, '开始日期', this.formOptions.defaultScheduled);
+        const dueField = makeDate(dates, '截止日期', this.formOptions.defaultDue);
         const scheduledInput = scheduledField.input;
         const dueInput = dueField.input;
-        el(taskTime, 'div', 'hg-project-task-time-hint', '与 TaskNotes 一致：计划时间决定任务开始，截止时间是独立期限提醒；日期可留空；阶段任务默认不排期，也不设置预计工时。');
+
+        const basics = el(this.contentEl, 'div', 'hg-project-create-grid');
+        const makeSelect = (parent, label, items, selected) => {
+            const selectField = el(parent, 'label', 'hg-field');
+            el(selectField, 'span', '', label);
+            const select = el(selectField, 'select', 'hg-input');
+            for (const item of items || []) {
+                const option = el(select, 'option', '', item.label || item.value);
+                option.value = item.value;
+            }
+            select.value = selected || items?.[0]?.value || '';
+            return select;
+        };
+        const statusInput = makeSelect(basics, '状态', this.formOptions.statuses, this.formOptions.defaultStatus);
+        const priorityInput = makeSelect(basics, '优先级', this.formOptions.priorities, this.formOptions.defaultPriority);
 
         const colorField = el(this.contentEl, 'div', 'hg-field hg-project-create-color-field');
-        el(colorField, 'span', '', '项目颜色');
+        el(colorField, 'span', '', '颜色');
         const colorPalette = el(colorField, 'div', 'hg-project-create-colors');
         let selectedColor = this.formOptions.defaultColor || DEFAULT_COLORS[0];
         const colorButtons = [];
@@ -779,29 +810,53 @@ class ProjectTaskCreateModal extends Modal {
         el(notesField, 'span', '', '备注');
         const notesInput = el(notesField, 'textarea', 'hg-input hg-textarea');
         notesInput.rows = 2;
-        notesInput.placeholder = '项目目标、交付要求或其他说明（可选）';
+        notesInput.placeholder = '项目目标或补充说明（可选）';
 
-        const workflowInput = makeSelect(this.contentEl, '项目类型', Object.entries(PROJECT_WORKFLOWS).map(([value, definition]) => ({ value, label: definition.label })), 'general');
-        workflowInput.addClass('hg-project-workflow-select');
-        const preview = el(this.contentEl, 'div', 'hg-workflow-preview');
-        preview.setAttribute('aria-live', 'polite');
-        const videoField = el(this.contentEl, 'label', 'hg-project-video-field');
+        const videoCard = el(this.contentEl, 'div', 'hg-project-video-card');
+        const videoField = el(videoCard, 'label', 'hg-project-video-field');
         const videoInput = el(videoField, 'input', 'hg-project-video-checkbox');
         videoInput.type = 'checkbox';
-        videoInput.checked = true;
-        el(videoField, 'span', 'hg-project-video-copy', '自动创建阶段任务（不自动排期）');
-        const syncWorkflow = () => {
-            const definition = PROJECT_WORKFLOWS[workflowInput.value];
-            preview.textContent = definition.stages.length ? definition.stages.map(id => WORKFLOW_STAGES[id].title).join(' → ') : '只创建父项目';
-            videoField.hidden = !definition.stages.length;
+        videoInput.checked = false;
+        const videoCopy = el(videoField, 'span', 'hg-project-video-copy');
+        el(videoCopy, 'span', 'hg-project-video-title', '视频项目');
+        el(videoCopy, 'span', 'hg-project-video-desc', '勾选后自动创建 5 个视频流程子任务，并按开始日期默认排期');
+        const preview = el(videoCard, 'div', 'hg-project-video-preview');
+        preview.setAttribute('aria-live', 'polite');
+        const syncVideoPreview = () => {
+            const checked = videoInput.checked;
+            videoCard.toggleClass('is-checked', checked);
+            preview.hidden = !checked;
+            if (!checked) return;
+            if (typeof preview.empty === 'function') preview.empty();
+            else preview.textContent = '';
+            const stageIds = PROJECT_WORKFLOWS.video.stages;
+            const todayYmd = toYmd(new Date());
+            const datesList = computeWorkflowStageDates(stageIds.length, scheduledInput.value, dueInput.value, todayYmd);
+            const chips = el(preview, 'div', 'hg-project-video-stages');
+            stageIds.forEach((id, index) => {
+                if (index > 0) el(chips, 'span', 'hg-project-video-arrow', '→');
+                const chip = el(chips, 'span', 'hg-project-video-stage-chip');
+                el(chip, 'span', 'hg-project-video-stage-name', WORKFLOW_STAGES[id].title);
+                if (datesList[index]) el(chip, 'span', 'hg-project-video-stage-date', shortDate(datesList[index]));
+            });
+            if (!dateOnly(scheduledInput.value)) {
+                el(preview, 'div', 'hg-project-video-preview-note', `未填开始日期，将默认从今天（${shortDate(todayYmd)}）起顺排`);
+            }
         };
-        workflowInput.addEventListener('change', syncWorkflow);
-        syncWorkflow();
+        videoInput.addEventListener('change', syncVideoPreview);
+        scheduledInput.addEventListener('input', syncVideoPreview);
+        scheduledInput.addEventListener('change', syncVideoPreview);
+        dueInput.addEventListener('input', syncVideoPreview);
+        dueInput.addEventListener('change', syncVideoPreview);
+        syncVideoPreview();
+
         const requestId = uid('workflow-request');
-        const actions = el(this.contentEl, 'div', 'hg-popover-actions hg-project-create-actions');
+        const actions = el(this.contentEl, 'div', 'hg-project-create-actions');
         const cancel = el(actions, 'button', 'hg-button', '取消');
+        cancel.type = 'button';
         const create = el(actions, 'button', 'hg-button hg-primary', '创建项目');
-        const controls = [input, statusInput, priorityInput, scheduledInput, scheduledField.picker, dueInput, dueField.picker, notesInput, videoInput, workflowInput, ...colorButtons];
+        create.type = 'button';
+        const controls = [input, statusInput, priorityInput, scheduledInput, scheduledField.picker, dueInput, dueField.picker, notesInput, videoInput, ...colorButtons];
         const submit = async () => {
             const title = input.value.trim();
             if (!title || this.submitting) return;
@@ -811,6 +866,7 @@ class ProjectTaskCreateModal extends Modal {
             create.disabled = true;
             create.textContent = '创建中…';
             try {
+                const isVideo = videoInput.checked;
                 await this.onCreate?.(title, {
                     status: statusInput.value,
                     priority: priorityInput.value,
@@ -818,8 +874,9 @@ class ProjectTaskCreateModal extends Modal {
                     due: dueInput.value,
                     color: selectedColor,
                     notes: notesInput.value.trim(),
-                    workflow: workflowInput.value,
-                    autoCreate: videoInput.checked,
+                    isVideo,
+                    workflow: isVideo ? 'video' : 'general',
+                    autoCreate: isVideo,
                     requestId
                 });
                 this.close();
@@ -846,58 +903,6 @@ class ProjectTaskCreateModal extends Modal {
     onClose() {
         this.contentEl.empty();
     }
-}
-
-class ProjectWorkflowModal extends Modal {
-    constructor(app, service, file, initialType, onApplied) {
-        super(app); this.service = service; this.file = file; this.initialType = initialType; this.onApplied = onApplied;
-    }
-    onOpen() {
-        this.modalEl.addClass('carrot-gantt-project-create-modal');
-        this.titleEl.setText('补齐流程子任务');
-        el(this.contentEl, 'p', 'hg-project-create-desc', '只新增缺失阶段，保留旧任务正文、状态、计时与排期。类型变更不会删除旧阶段；有歧义时请先人工修正任务关联或阶段标识。');
-        const label = el(this.contentEl, 'label', 'hg-field', '项目类型');
-        const type = el(label, 'select', 'hg-input hg-project-workflow-select');
-        for (const [value, definition] of Object.entries(PROJECT_WORKFLOWS)) el(type, 'option', '', definition.label).value = value;
-        type.value = PROJECT_WORKFLOWS[this.initialType] ? this.initialType : 'general';
-        const output = el(this.contentEl, 'div', 'hg-workflow-preview');
-        output.setAttribute('aria-live', 'polite');
-        const actions = el(this.contentEl, 'div', 'hg-popover-actions');
-        const cancel = el(actions, 'button', 'hg-button', '取消');
-        const previewButton = el(actions, 'button', 'hg-button', '预览流程');
-        const confirm = el(actions, 'button', 'hg-button hg-primary', '确认补齐');
-        confirm.disabled = true;
-        let preview = null, busy = false, revision = 0;
-        type.addEventListener('change', () => { revision++; preview = null; output.textContent = ''; confirm.disabled = true; });
-        cancel.addEventListener('click', () => this.close());
-        previewButton.addEventListener('click', async () => {
-            if (busy) return;
-            const generation = ++revision;
-            confirm.disabled = true; preview = null;
-            try {
-                const next = await this.service.previewExisting(this.file, type.value);
-                if (generation !== revision) return;
-                preview = next;
-                output.textContent = next.stages.length ? next.stages.map(stage =>
-                    `${stage.order}. ${stage.title}：${stage.candidates.length > 1 ? '已存在多个候选，歧义（请先解决）' : stage.candidates.length ? '已存在' : '待创建'}${stage.candidates.map(c => `\n   ${c.path}`).join('')}`).join('\n') : '普通项目：只更新项目类型，不创建或删除阶段任务。';
-                confirm.disabled = next.stages.some(stage => stage.candidates.length > 1);
-            } catch (error) { output.textContent = error.message; }
-        });
-        confirm.addEventListener('click', async () => {
-            if (!preview || confirm.disabled || busy) return;
-            busy = true; confirm.disabled = true; previewButton.disabled = true; type.disabled = true; cancel.disabled = true;
-            try {
-                const result = await this.service.applyExisting(preview);
-                new Notice(`已补齐 ${result.createdCount} 个阶段任务`);
-                this.close();
-                await this.onApplied?.();
-            } catch (error) {
-                output.textContent = error.message;
-                preview = null; // Require a fresh, visible preview before retry.
-            } finally { busy = false; previewButton.disabled = false; type.disabled = false; cancel.disabled = false; }
-        });
-    }
-    onClose() { this.contentEl.empty(); }
 }
 
 function fmString(fm, keys) {
@@ -1166,6 +1171,10 @@ class GanttView extends ItemView {
         this.internalWriteCounts = new Map();
         this.internalWriteReleaseTimers = new Set();
         this.pendingTaskDateOverrides = new Map();
+        this.pendingTaskFrontmatterOverrides = new Map();
+        this.pendingCreatedPaths = new Map();
+        this.pendingMetadataResolvedRender = false;
+        this.projectPopoverState = null;
         this.projectOrderDragId = null;
         this.taskOrderDrag = null;
         this.timelineExtraPast = 0;
@@ -1189,25 +1198,178 @@ class GanttView extends ItemView {
         this.plugin.ganttViews.add(this);
         this.registerEvent(this.app.vault.on('modify', (file) => {
             if (this.isInternalWrite(file)) return;
-            if (file instanceof TFile && ((this.board?.mode === 'tasknotes' && this.isTaskNotesTaskFile(file)) || this.board?.projects?.some((p) => p.notePath === file.path) || this.board?.file?.path === file.path || this.board?.tasks?.some((t) => t.linkedFile?.path === file.path || t.file?.path === file.path))) this.scheduleRender();
+            if (this.isRelevantGanttFile(file)) this.scheduleRender();
         }));
         this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
             const internalWrite = this.isInternalWrite(file, oldPath);
+            if (this.pendingCreatedPaths?.has(oldPath) && file instanceof TFile) {
+                const exp = this.pendingCreatedPaths.get(oldPath);
+                this.pendingCreatedPaths.delete(oldPath);
+                this.pendingCreatedPaths.set(file.path, exp);
+            }
             this.migrateProjectViewState(file, oldPath)
                 .catch((error) => console.error('Carrot Gantt project view state rename failed', error))
                 .finally(() => {
-                    if (!internalWrite && file instanceof TFile && (this.board?.mode === 'tasknotes' || this.board?.file?.path === file.path || this.board?.file?.path === oldPath || this.board?.tasks?.some((t) => t.file?.path === file.path || t.file?.path === oldPath))) this.scheduleRender();
+                    if (!internalWrite && file instanceof TFile && (this.board?.mode === 'tasknotes' || this.board?.file?.path === file.path || this.board?.file?.path === oldPath || this.isKnownBoardFile(file.path) || this.isKnownBoardFile(oldPath))) this.scheduleRender();
                 });
         }));
         this.registerEvent(this.app.vault.on('create', (file) => {
-            if (this.board?.mode === 'tasknotes' && this.isTaskNotesTaskFile(file)) this.scheduleRender();
+            if (!(file instanceof TFile) || !file.path.endsWith('.md')) return;
+            if (this.board?.mode !== 'tasknotes') return;
+            if (this.isInternalWrite(file)) return;
+            if (this.isRelevantGanttFile(file)) this.scheduleRender();
+            else this.trackPendingCreatedFile(file);
         }));
         this.registerEvent(this.app.vault.on('delete', (file) => {
+            if (file?.path) {
+                this.pendingCreatedPaths?.delete(file.path);
+                this.pendingTaskFrontmatterOverrides?.delete(file.path);
+            }
             this.handleVaultDelete(file).catch((err) => console.error('Carrot Gantt deleted-file cleanup failed', err));
         }));
+        if (typeof this.app.metadataCache?.on === 'function') {
+            this.registerEvent(this.app.metadataCache.on('changed', (file, _data, cache) => {
+                this.handleMetadataChanged(file, cache);
+            }));
+            this.registerEvent(this.app.metadataCache.on('resolved', () => {
+                this.handleMetadataResolved();
+            }));
+        }
+        if (typeof this.app.workspace?.on === 'function') {
+            this.registerEvent(this.app.workspace.on('tasknotes:refresh-views', () => {
+                if (this.board?.mode === 'tasknotes' && !this.internalWriteCounts.size) this.scheduleRender();
+            }));
+        }
         this.observeResponsiveMode();
         this.observeCalendarDate();
         await this.render();
+    }
+    recordCommittedTaskFrontmatter(file, fm, expected = null, oldPath = '') {
+        if (!(file instanceof TFile) || !fm || typeof fm !== 'object') return;
+        this.pendingTaskFrontmatterOverrides ||= new Map();
+        if (oldPath && oldPath !== file.path) this.pendingTaskFrontmatterOverrides.delete(oldPath);
+        const snapshot = JSON.parse(JSON.stringify(fm));
+        const expectedStates = expected && typeof expected === 'object'
+            ? JSON.parse(JSON.stringify(expected))
+            : Object.fromEntries(Object.keys(snapshot).map((key) => [key, fieldState(snapshot, key)]));
+        this.pendingTaskFrontmatterOverrides.set(file.path, {
+            fm: snapshot,
+            expected: expectedStates,
+            expiresAt: Date.now() + 15000
+        });
+    }
+    reconcileTaskFrontmatterOverride(file, cachedFm = null) {
+        if (!(file instanceof TFile) || !this.pendingTaskFrontmatterOverrides?.size) return false;
+        const override = this.pendingTaskFrontmatterOverrides.get(file.path);
+        if (!override) return false;
+        if (override.expiresAt < Date.now()) {
+            this.pendingTaskFrontmatterOverrides.delete(file.path);
+            return false;
+        }
+        const fm = cachedFm || this.getLinkedFrontmatter(file);
+        if (!fm || typeof fm !== 'object') return false;
+        const entries = Object.entries(override.expected || {});
+        if (entries.every(([key, state]) => sameFieldState(fieldState(fm, key), state))) {
+            this.pendingTaskFrontmatterOverrides.delete(file.path);
+            return true;
+        }
+        return false;
+    }
+    resolveTaskFrontmatter(file, cachedFm = null) {
+        const override = this.pendingTaskFrontmatterOverrides?.get(file.path);
+        if (!override) return cachedFm;
+        if (override.expiresAt < Date.now()) {
+            this.pendingTaskFrontmatterOverrides.delete(file.path);
+            return cachedFm;
+        }
+        if (cachedFm && typeof cachedFm === 'object') {
+            const entries = Object.entries(override.expected || {});
+            if (entries.every(([key, state]) => sameFieldState(fieldState(cachedFm, key), state))) {
+                this.pendingTaskFrontmatterOverrides.delete(file.path);
+                return cachedFm;
+            }
+            const merged = { ...cachedFm };
+            for (const [key, state] of entries) {
+                if (state.exists) merged[key] = JSON.parse(JSON.stringify(state.value));
+                else delete merged[key];
+            }
+            return merged;
+        }
+        return JSON.parse(JSON.stringify(override.fm));
+    }
+    isKnownBoardFile(path) {
+        if (!path) return false;
+        if (this.board?.file?.path === path) return true;
+        if (this.board?.projects?.some((p) => p.notePath === path || this.projectAllTasks(p).some((t) => t.linkedFile?.path === path || t.file?.path === path))) return true;
+        if (this.board?.tasks?.some((t) => t.linkedFile?.path === path || t.file?.path === path)) return true;
+        return false;
+    }
+    isRelevantGanttFile(file, frontmatter = null) {
+        if (!(file instanceof TFile) || !file.path.endsWith('.md')) return false;
+        const fm = frontmatter || this.getLinkedFrontmatter(file);
+        if (this.board?.mode === 'tasknotes') {
+            if (this.isTaskNotesTaskFile(file, fm)) return true;
+            if (fm && this.isProjectMarkerValue(fm[PROJECT_MARKER_FIELD])) return true;
+        }
+        return this.isKnownBoardFile(file.path);
+    }
+    trackPendingCreatedFile(file) {
+        if (!(file instanceof TFile) || !file.path.endsWith('.md')) return;
+        this.pendingCreatedPaths ||= new Map();
+        const now = Date.now();
+        for (const [key, expiresAt] of this.pendingCreatedPaths) {
+            if (expiresAt <= now) this.pendingCreatedPaths.delete(key);
+        }
+        this.pendingCreatedPaths.set(file.path, now + 15000);
+    }
+    hasPendingCreatedFiles() {
+        if (!this.pendingCreatedPaths?.size) return false;
+        const now = Date.now();
+        for (const [key, expiresAt] of this.pendingCreatedPaths) {
+            if (expiresAt <= now) this.pendingCreatedPaths.delete(key);
+        }
+        return this.pendingCreatedPaths.size > 0;
+    }
+    hasUnresolvedProjectLinks(file, fm) {
+        if (this.board?.mode !== 'tasknotes' || !fm || typeof fm !== 'object') return false;
+        const projField = this.taskNotesFields().projects;
+        const raw = Array.isArray(fm[projField]) ? fm[projField] : (fm[projField] != null ? [fm[projField]] : []);
+        return raw.some((value) => {
+            const parts = projectLinkParts(value);
+            return parts.linked && !this.projectRefFromValue(value, file);
+        });
+    }
+    handleMetadataChanged(file, cache = null) {
+        if (this.closed || !(file instanceof TFile) || !file.path.endsWith('.md')) return;
+        const fm = cache?.frontmatter || this.getLinkedFrontmatter(file);
+        const reconciled = this.reconcileTaskFrontmatterOverride(file, fm);
+        const wasPendingCreate = this.pendingCreatedPaths?.has(file.path);
+        if (wasPendingCreate && fm) this.pendingCreatedPaths.delete(file.path);
+        if (this.isInternalWrite(file)) return;
+        if (this.isRelevantGanttFile(file, fm) || reconciled) {
+            if (this.hasUnresolvedProjectLinks(file, fm)) this.pendingMetadataResolvedRender = true;
+            this.scheduleRender();
+        } else if (wasPendingCreate && !fm) {
+            this.pendingMetadataResolvedRender = true;
+        }
+    }
+    handleMetadataResolved() {
+        if (this.closed) return;
+        let shouldRender = this.pendingMetadataResolvedRender === true;
+        this.pendingMetadataResolvedRender = false;
+        if (this.hasPendingCreatedFiles()) {
+            for (const path of [...this.pendingCreatedPaths.keys()]) {
+                const file = this.app.vault.getAbstractFileByPath(path);
+                if (!(file instanceof TFile)) {
+                    this.pendingCreatedPaths.delete(path);
+                    continue;
+                }
+                const fm = this.getLinkedFrontmatter(file);
+                if (fm) this.pendingCreatedPaths.delete(path);
+                if (!this.isInternalWrite(file) && this.isRelevantGanttFile(file, fm)) shouldRender = true;
+            }
+        }
+        if (shouldRender) this.scheduleRender();
     }
     isTaskNotesTaskFile(file, frontmatter = null) {
         if (!(file instanceof TFile) || !file.path.endsWith('.md')) return false;
@@ -1294,6 +1456,10 @@ class GanttView extends ItemView {
         this.internalWriteReleaseTimers.clear();
         this.internalWriteCounts.clear();
         this.pendingTaskDateOverrides.clear();
+        this.pendingTaskFrontmatterOverrides?.clear();
+        this.pendingCreatedPaths?.clear();
+        this.pendingMetadataResolvedRender = false;
+        this.projectPopoverState = null;
         this.responsiveObserver?.disconnect();
         this.responsiveObserver = null;
         this.toolbarObserver?.disconnect();
@@ -1751,6 +1917,11 @@ class GanttView extends ItemView {
         try {
             file = this.app.metadataCache.getFirstLinkpathDest(parts.target, sourcePath) || null;
         } catch {}
+        if (!(file instanceof TFile) && parts.target && typeof this.app.vault?.getAbstractFileByPath === 'function') {
+            const directPath = normalisePath(parts.target.endsWith('.md') ? parts.target : `${parts.target}.md`);
+            const direct = this.app.vault.getAbstractFileByPath(directPath);
+            if (direct instanceof TFile) file = direct;
+        }
         if (file instanceof TFile) {
             return {
                 key: `file:${file.path}`,
@@ -2440,7 +2611,8 @@ class GanttView extends ItemView {
             // TaskNotes is authoritative for task identity and display title.
             // Prefer Obsidian's current metadata and TaskNotes' runtime task over
             // a possibly stale dashboard repository snapshot.
-            const fm = this.getLinkedFrontmatter(file) || entry.frontmatter;
+            const cachedFm = this.getLinkedFrontmatter(file) || entry.frontmatter;
+            const fm = this.resolveTaskFrontmatter(file, cachedFm);
             if (!this.isTaskNotesTaskFile(file, fm)) continue;
             const taskInfo = taskNotesCache?.getCachedTaskInfoSync?.(file.path) || null;
             const status = String(fm[statusKey] ?? '').trim()
@@ -2558,7 +2730,7 @@ class GanttView extends ItemView {
         const candidatePaths = new Set(projectCandidates.map((task) => task.file?.path).filter(Boolean));
         for (const file of this.app.vault.getMarkdownFiles()) {
             if (candidatePaths.has(file.path)) continue;
-            const fm = this.getLinkedFrontmatter(file);
+            const fm = this.resolveTaskFrontmatter(file, this.getLinkedFrontmatter(file));
             if (!fm || !this.isProjectMarkerValue(fm[PROJECT_MARKER_FIELD])) continue;
             projectCandidates.push({
                 id: `project-note:${file.path}`,
@@ -2887,7 +3059,15 @@ class GanttView extends ItemView {
         const embeddedInHome = !!(this.contentEl.closest?.('.hearth-card') || this.contentEl.closest?.('.hearth-dashboard'));
         const compactEntryMode = compactMode && embeddedInHome;
         this.compactDashboardMode = compactMode;
-        this.closePopover();
+        const preserveProjectPopover = options.closePopover !== true
+            && !compactEntryMode
+            && this.projectPopoverState
+            && this.popover
+            && this.popover === this.projectPopoverState.pop;
+        const preservedPopover = preserveProjectPopover ? this.popover : null;
+        const preservedState = preserveProjectPopover ? this.projectPopoverState : null;
+        if (preservedPopover) preservedPopover.remove();
+        else this.closePopover();
         this.clearCompactHomeEntry();
         this.toolbarObserver?.disconnect();
         this.toolbarObserver = null;
@@ -2972,6 +3152,7 @@ class GanttView extends ItemView {
         if (seq !== this.renderSeq) return;
         loading.remove();
         if (!board) {
+            if (preservedPopover && this.popover === preservedPopover) this.closePopover();
             el(root, 'div', 'hg-empty-state', this.activeTaskSource?.reason || (this.isTaskNotesEnabled()
                 ? '当前数据源没有可显示的任务。'
                 : 'TaskNotes 当前未启用，甘特图没有可用的数据源。'));
@@ -2979,6 +3160,7 @@ class GanttView extends ItemView {
         }
         this.board = board;
         if (compactEntryMode) {
+            if (preservedPopover && this.popover === preservedPopover) this.closePopover();
             const entry = el(root, 'button', 'hg-compact-entry');
             entry.setAttribute('type', 'button');
             entry.setAttribute('aria-label', '打开完整项目甘特图');
@@ -3100,6 +3282,15 @@ class GanttView extends ItemView {
         if (this.shouldScrollToday) {
             window.setTimeout(() => this.scrollToToday(), 80);
             this.shouldScrollToday = false;
+        }
+        if (preservedPopover && this.popover === preservedPopover) {
+            const freshProject = (board.projects || []).find((p) => this.projectOrderKey(p) === preservedState?.projectKey);
+            if (freshProject) {
+                root.appendChild(preservedPopover);
+                preservedState.sync?.(freshProject);
+            } else {
+                this.closePopover();
+            }
         }
     }
     displayCellWidth(value = Number(this.plugin.settings.cellWidth || 34)) {
@@ -3793,8 +3984,13 @@ class GanttView extends ItemView {
     renderTaskBar(project, task, index, rowLabel, track, range, cellWidth, topOffset = 14) {
         const taskNotesMode = this.board?.mode === 'tasknotes';
         if (taskNotesMode && !task.scheduledDate && !task.dueDate) {
-            const button = el(track, 'button', 'hg-unscheduled-task', `${task.title} · 未排期`);
+            const button = el(track, 'button', 'hg-unscheduled-task', `${task.done ? '✓ ' : ''}${task.title} · 未排期`);
+            button.type = 'button';
+            button.toggleClass('is-done', task.done === true);
             button.style.top = `${topOffset + index * 42}px`;
+            const todayIdx = diffDays(range.start, startOfDay(new Date()));
+            const leftPx = todayIdx >= 0 && todayIdx < range.days ? todayIdx * cellWidth + 4 : 8;
+            button.style.left = `${leftPx}px`;
             button.setAttribute('aria-label', `编辑未排期任务 ${task.title}`);
             button.addEventListener('click', event => { event.stopPropagation(); this.openTaskPopover(project, task, button, event); });
             button.addEventListener('contextmenu', event => this.openTaskContextMenu(project, task, event));
@@ -4156,11 +4352,12 @@ class GanttView extends ItemView {
             }
             const nextBody = body === undefined ? snapshot.body : String(body).replace(/\r?\n/g, snapshot.newline);
             const changed = Object.keys(before).length > 0 || nextBody !== snapshot.body;
-            result = { before, after, changed };
+            result = { before, after, changed, fm: JSON.parse(JSON.stringify(snapshot.fm)) };
             if (!changed) return text;
             // A body-only edit leaves the original YAML bytes untouched.
             if (!Object.keys(before).length) return snapshot.header + nextBody;
             snapshot.fm[this.taskNotesFields().dateModified] = new Date().toISOString();
+            result.fm = JSON.parse(JSON.stringify(snapshot.fm));
             const yaml = stringifyYaml(snapshot.fm).trimEnd().replace(/\r?\n/g, snapshot.newline);
             return `---${snapshot.newline}${yaml}${snapshot.newline}---${snapshot.newline}${nextBody}`;
         });
@@ -4198,6 +4395,7 @@ class GanttView extends ItemView {
         }
         const baseline = task.sourceFrontmatter || this.getLinkedFrontmatter(file) || {};
         const expected = Object.fromEntries(Object.keys(desired).map(key => [key, fieldState(baseline, key)]));
+        const oldPath = file.path;
         const transaction = this.beginInternalWrite(file);
         try {
             let renameTo = null;
@@ -4207,12 +4405,24 @@ class GanttView extends ItemView {
             }
             const result = await this.commitTaskNoteFields(file, desired, { expected, body: patch.notes, expectedBody: options.expectedBody });
             if (!result.changed) return true;
+            let renamed = false;
             if (renameTo) {
-                try { transaction.add(renameTo); await this.app.fileManager.renameFile(file, renameTo); }
-                catch (error) { new Notice('任务已保存，文件名未能同步更新'); console.warn('Carrot Gantt rename task note failed', error); }
+                try {
+                    transaction.add(renameTo);
+                    await this.app.fileManager.renameFile(file, renameTo);
+                    renamed = file.path !== oldPath;
+                } catch (error) {
+                    new Notice('任务已保存，文件名未能同步更新');
+                    console.warn('Carrot Gantt rename task note failed', error);
+                }
+            }
+            if (Object.keys(result.after).length || renamed) {
+                this.recordCommittedTaskFrontmatter(file, result.fm, result.after, renamed ? oldPath : '');
             }
             const cacheReady = await this.waitForTaskCacheStates(file, result.after);
+            if (cacheReady) this.reconcileTaskFrontmatterOverride(file);
             const dateKeys = [fields.scheduled, fields.due, fields.timeEstimate].filter(key => key in result.before);
+            if (renamed) this.pendingTaskDateOverrides.delete(oldPath);
             if (dateKeys.length) {
                 const current = { ...baseline };
                 for (const [key, state] of Object.entries(result.after)) state.exists ? current[key] = state.value : delete current[key];
@@ -4228,10 +4438,11 @@ class GanttView extends ItemView {
                     expiresAt: Date.now() + 8000
                 });
             }
-            this.getTaskRepository()?.invalidate?.(file, null, 'gantt-commit');
+            this.getTaskRepository()?.invalidate?.(file, renamed ? oldPath : null, renamed ? 'rename' : 'gantt-commit');
             if (!cacheReady) this.scheduleRender();
             this.plugin.refreshCarrotHome();
-            await this.render();
+            if (typeof options.beforeRender === 'function') options.beforeRender();
+            await this.render(options.preserveProjectPopover ? { preserveProjectPopover: true } : undefined);
             return true;
         } catch (error) {
             this.lastTaskSaveError = error.message || '无法更新任务';
@@ -4255,9 +4466,12 @@ class GanttView extends ItemView {
         record.busy = true;
         const transaction = this.beginInternalWrite(record.file);
         try {
-            await this.commitTaskNoteFields(record.file, record.before, { expected: record.after });
+            const result = await this.commitTaskNoteFields(record.file, record.before, { expected: record.after });
+            if (result?.fm) this.recordCommittedTaskFrontmatter(record.file, result.fm, record.before);
             this.pendingTaskDateOverrides.delete(record.file.path);
-            if (!(await this.waitForTaskCacheStates(record.file, record.before))) this.scheduleRender();
+            const cacheReady = await this.waitForTaskCacheStates(record.file, record.before);
+            if (cacheReady) this.reconcileTaskFrontmatterOverride(record.file);
+            else this.scheduleRender();
             this.getTaskRepository()?.invalidate?.(record.file, null, 'gantt-date-undo');
             this.dateUndoNotice?.hide();
             this.dateUndo = null;
@@ -4599,7 +4813,6 @@ class GanttView extends ItemView {
         new ProjectNotePickerModal(this.app, async (item) => {
             if (item instanceof TFile) {
                 await this.addProjectFromFile(item);
-                await this.openProjectWorkflowModal(item);
             }
         }, false).open();
     }
@@ -4659,14 +4872,6 @@ class GanttView extends ItemView {
         }
         await this.render();
         if (!options.silentNotice) new Notice(`已将${ref.sourceType === 'task' ? '任务' : '笔记'}作为项目：${ref.title}`);
-    }
-    async openProjectWorkflowModal(file) {
-        if (!(file instanceof TFile)) { new Notice('请先选择已有项目笔记'); return; }
-        try {
-            const service = this.workflowService();
-            const { fm } = await service.read(file);
-            new ProjectWorkflowModal(this.app, service, file, fm.project_workflow, () => this.render()).open();
-        } catch (error) { new Notice(`无法预览流程：${error.message}`); }
     }
     workflowService() { return new ProjectWorkflowService(this); }
     async createNewProjectTask(title, options = {}) {
@@ -5247,8 +5452,9 @@ class GanttView extends ItemView {
         }
     }
 
-    closePopover() {
+    closePopover({ suppressDeferredRender = false } = {}) {
         this.taskEditor = null;
+        this.projectPopoverState = null;
         if (this.popover) {
             this.popover.remove();
             this.popover = null;
@@ -5259,7 +5465,7 @@ class GanttView extends ItemView {
         }
         if (this.renderAfterTaskEditor) {
             this.renderAfterTaskEditor = false;
-            this.scheduleRender();
+            if (!suppressDeferredRender) this.scheduleRender();
         }
     }
     placePopover(pop, anchor) {
@@ -5362,95 +5568,230 @@ class GanttView extends ItemView {
             }
         };
     }
-    makeProjectTaskList(pop, project) {
+    makeProjectTaskList(pop, project, options = {}) {
+        let currentProject = project;
         const field = el(pop, 'div', 'hg-field hg-project-task-field');
         const heading = el(field, 'div', 'hg-project-task-heading');
-        el(heading, 'span', '', '关联任务');
-        el(heading, 'span', 'hg-project-task-count', `${this.projectAllTasks(project).length} 项`);
+        const headingMeta = el(heading, 'div', 'hg-project-task-heading-meta');
+        el(headingMeta, 'span', '', '关联任务');
+        const countEl = el(headingMeta, 'span', 'hg-project-task-count', `${this.projectAllTasks(project).length} 项`);
+        const addBtn = el(heading, 'button', 'hg-project-task-add-btn');
+        addBtn.type = 'button';
+        addBtn.setAttribute('title', '添加任务');
+        addBtn.setAttribute('aria-label', '添加任务');
+        setIcon(addBtn, 'plus');
+        if (!addBtn.children?.length && !addBtn.textContent) addBtn.textContent = '+';
+        addBtn.addEventListener?.('click', (evt) => {
+            evt.preventDefault();
+            evt.stopPropagation();
+            const target = options.getProject?.() || currentProject;
+            if (typeof options.onAddTask === 'function') options.onAddTask(target);
+            else this.withPageScrollPreserved(() => this.addTask(target));
+        });
         const list = el(field, 'div', 'hg-project-task-list');
-        const tasks = this.projectAllTasks(project);
-        if (!tasks.length) {
-            el(list, 'div', 'hg-project-task-empty', '暂无关联任务');
-            return;
-        }
-        for (const task of tasks) {
-            const row = el(list, 'div', 'hg-project-task-row');
-            row.toggleClass('is-done', task.done === true);
-            const check = el(row, 'span', 'hg-project-task-state', task.done ? '✓' : '');
-            check.setAttribute('aria-hidden', 'true');
-            el(row, 'span', 'hg-project-task-title', task.title || '未命名任务');
-            const date = task.dueDate || task.scheduledDate || '';
-            if (date) el(row, 'span', 'hg-project-task-date', date);
-        }
+        const renderRows = (targetProject) => {
+            currentProject = targetProject;
+            const prevScroll = list.scrollTop || 0;
+            if (typeof list.empty === 'function') list.empty();
+            else {
+                list.textContent = '';
+                if (Array.isArray(list.children)) list.children.length = 0;
+            }
+            const tasks = this.projectAllTasks(targetProject);
+            const doneCount = tasks.filter((item) => item.done).length;
+            countEl.textContent = `${tasks.length} 项`;
+            countEl.setAttribute('title', `已完成 ${doneCount} / 共 ${tasks.length} 项`);
+            const canAdd = targetProject.title !== UNASSIGNED_PROJECT && !this.projectArchived(targetProject) && !this.projectCompleted(targetProject);
+            addBtn.hidden = !canAdd;
+            addBtn.disabled = !canAdd;
+            if (!tasks.length) {
+                el(list, 'div', 'hg-project-task-empty', canAdd ? '暂无关联任务，点右上角 + 新建' : '暂无关联任务');
+                return;
+            }
+            for (const task of tasks) {
+                const row = el(list, 'div', 'hg-project-task-row');
+                row.toggleClass('is-done', task.done === true);
+                const check = el(row, 'button', 'hg-project-task-state', task.done ? '✓' : '');
+                check.type = 'button';
+                check.setAttribute('role', 'checkbox');
+                check.setAttribute('aria-checked', String(task.done === true));
+                check.setAttribute('aria-label', `${task.done ? '取消完成' : '标记完成'} ${task.title || '未命名任务'}`);
+                check.setAttribute('title', task.done ? '取消完成' : '标记完成');
+                check.addEventListener?.('click', async (evt) => {
+                    evt.preventDefault();
+                    evt.stopPropagation();
+                    if (check.disabled) return;
+                    const nextDone = !task.done;
+                    check.disabled = true;
+                    row.toggleClass('is-done', nextDone);
+                    check.textContent = nextDone ? '✓' : '';
+                    check.setAttribute('aria-checked', String(nextDone));
+                    check.setAttribute('aria-label', `${nextDone ? '取消完成' : '标记完成'} ${task.title || '未命名任务'}`);
+                    check.setAttribute('title', nextDone ? '取消完成' : '标记完成');
+                    try {
+                        const ok = typeof options.onToggleTask === 'function'
+                            ? await options.onToggleTask(task, nextDone, currentProject)
+                            : await this.withPageScrollPreserved(() => this.updateTask(task, { done: nextDone }, { preserveProjectPopover: true }));
+                        if (ok === false) {
+                            row.toggleClass('is-done', task.done === true);
+                            check.textContent = task.done ? '✓' : '';
+                            check.setAttribute('aria-checked', String(task.done === true));
+                            check.setAttribute('aria-label', `${task.done ? '取消完成' : '标记完成'} ${task.title || '未命名任务'}`);
+                            check.setAttribute('title', task.done ? '取消完成' : '标记完成');
+                        } else {
+                            task.done = nextDone;
+                        }
+                    } finally {
+                        check.disabled = false;
+                    }
+                });
+                const main = el(row, 'button', 'hg-project-task-main');
+                main.type = 'button';
+                main.setAttribute('title', `编辑任务：${task.title || '未命名任务'}`);
+                main.setAttribute('aria-label', `编辑任务 ${task.title || '未命名任务'}`);
+                el(main, 'span', 'hg-project-task-title', task.title || '未命名任务');
+                const date = task.dueDate || task.scheduledDate || '';
+                if (date) el(main, 'span', 'hg-project-task-date', date);
+                main.addEventListener?.('click', (evt) => {
+                    evt.preventDefault();
+                    evt.stopPropagation();
+                    const liveProject = (this.board?.projects || []).find((p) => this.projectOrderKey(p) === this.projectOrderKey(currentProject)) || currentProject;
+                    const liveTask = this.projectAllTasks(liveProject).find((t) => t.id === task.id) || task;
+                    if (typeof options.onOpenTask === 'function') options.onOpenTask(liveProject, liveTask, evt);
+                    else {
+                        this.projectPopoverState = null;
+                        this.openTaskPopover(liveProject, liveTask, options.anchor || row, evt);
+                    }
+                });
+            }
+            if (prevScroll) list.scrollTop = prevScroll;
+        };
+        renderRows(project);
+        return { field, countEl, addBtn, list, sync: renderRows };
     }
     openProjectPopover(project, anchor, evt) {
         const popoverScrollSnapshot = this.lastInteractionScroll || this.capturePageScroll();
-        const pop = this.makePopover('项目设置', project.color, anchor, evt);
+        const isTaskNotes = this.board?.mode === 'tasknotes';
+        let currentProject = project;
+        const pop = this.makePopover(isTaskNotes ? project.title : '项目设置', project.color, anchor, evt);
         if (!pop) return;
-        const titleInput = this.makeField(pop, this.board?.mode === 'tasknotes' ? '项目名称（来自任务/笔记）' : '项目名', el(document.body, 'input', 'hg-input'));
-        titleInput.value = project.title;
-        titleInput.disabled = project.title === UNASSIGNED_PROJECT || this.board?.mode === 'tasknotes';
+        pop.addClass('hg-project-popover');
+        const titleEl = pop.querySelector?.('.hg-popover-title');
+        if (titleEl && isTaskNotes) titleEl.setAttribute('title', project.title);
+        let titleInput = null;
+        if (!isTaskNotes) {
+            titleInput = this.makeField(pop, '项目名', el(document.body, 'input', 'hg-input'));
+            titleInput.value = project.title;
+            titleInput.disabled = project.title === UNASSIGNED_PROJECT;
+        }
         let selectedColor = project.color || DEFAULT_COLORS[0];
-        const colorInput = this.makeColorPresetField(pop, '项目颜色', selectedColor, (color) => {
+        this.makeColorPresetField(pop, '颜色', selectedColor, (color) => {
             selectedColor = color;
             pop.style.setProperty('--project-color', color);
         });
-        this.makeProjectTaskList(pop, project);
+        const taskListApi = this.makeProjectTaskList(pop, project, {
+            anchor,
+            getProject: () => currentProject
+        });
         const notesInput = this.makeField(pop, '备注', el(document.body, 'textarea', 'hg-input hg-textarea'));
-        notesInput.rows = 3;
+        notesInput.rows = 2;
+        notesInput.placeholder = '项目目标或补充说明（可选）';
         notesInput.value = project.notes || '';
-        const footer = el(pop, 'div', 'hg-popover-actions');
-        const projectTools = el(pop, 'div', 'hg-project-management-actions');
-        footer.before(projectTools);
-        const manageButton = (label, callback) => {
-            const button = el(projectTools, 'button', 'hg-button', label);
-            button.type = 'button';
-            button.addEventListener('click', () => this.withPageScrollPreserved(callback));
+
+        const quickActions = el(pop, 'div', 'hg-project-quick-actions');
+        const renderQuickActions = (targetProject) => {
+            if (typeof quickActions.empty === 'function') quickActions.empty();
+            else quickActions.textContent = '';
+            const archived = this.projectArchived(targetProject);
+            const completed = this.projectCompleted(targetProject);
+            const pinned = this.projectPinned(targetProject);
+            const collapsed = this.projectCollapsed(targetProject);
+            const addQuickBtn = (label, icon, title, callback, disabled = false) => {
+                const btn = el(quickActions, 'button', 'hg-project-quick-btn');
+                btn.type = 'button';
+                btn.disabled = disabled;
+                btn.setAttribute('title', title);
+                const iconSpan = el(btn, 'span', 'hg-project-quick-icon');
+                setIcon(iconSpan, icon);
+                el(btn, 'span', '', label);
+                btn.addEventListener('click', (clickEvt) => {
+                    clickEvt.preventDefault();
+                    clickEvt.stopPropagation();
+                    this.closePopover();
+                    this.withPageScrollPreserved(callback);
+                });
+                return btn;
+            };
+            if (!archived && !completed) {
+                addQuickBtn(pinned ? '取消置顶' : '置顶', 'pin', pinned ? '取消置顶项目' : '置顶到列表顶部', () => this.setProjectViewState(targetProject, { pinned: !pinned }));
+            }
+            if (!archived) {
+                addQuickBtn(collapsed ? '展开' : '收起', collapsed ? 'chevrons-up-down' : 'chevrons-down-up', collapsed ? '展开项目任务' : '收起项目任务', () => this.setProjectViewState(targetProject, { collapsed: !collapsed }));
+                addQuickBtn(completed ? '恢复进行中' : '标记完成', completed ? 'rotate-ccw' : 'check', completed ? '恢复项目为进行中' : '将项目标记为已完成', () => this.setProjectCompleted(targetProject, !completed));
+            }
+            if (isTaskNotes) {
+                addQuickBtn(archived ? '取消归档' : '归档', archived ? 'archive-restore' : 'archive', archived ? '取消归档，回到上方列表' : '归档并折叠到甘特图底部', () => this.setProjectArchived(targetProject, !archived), targetProject.title === UNASSIGNED_PROJECT);
+            }
+            addQuickBtn(targetProject.notePath || this.resolveProjectNote(targetProject) ? '打开笔记' : '创建笔记', 'file-text', '打开或创建项目笔记', () => this.openProjectNote(targetProject), targetProject.title === UNASSIGNED_PROJECT);
         };
-        if (!this.projectArchived(project)) {
-            if (!this.projectCompleted(project)) manageButton(this.projectPinned(project) ? '取消置顶' : '置顶项目', () => this.setProjectViewState(project, { pinned: !this.projectPinned(project) }));
-            manageButton(this.projectCollapsed(project) ? '展开项目' : '收起项目', () => this.setProjectViewState(project, { collapsed: !this.projectCollapsed(project) }));
-            manageButton(this.projectCompleted(project) ? '恢复进行中' : '标记已完成', () => this.setProjectCompleted(project, !this.projectCompleted(project)));
+        renderQuickActions(project);
+
+        if (project.title !== UNASSIGNED_PROJECT) {
+            const dangerWrap = el(pop, 'details', 'hg-project-danger-disclosure');
+            el(dangerWrap, 'summary', 'hg-project-danger-summary', '更多危险操作');
+            const dangerList = el(dangerWrap, 'div', 'hg-project-danger-list');
+            if (isTaskNotes) {
+                const cascadeBtn = el(dangerList, 'button', 'hg-button hg-danger', '删除项目及任务…');
+                cascadeBtn.type = 'button';
+                cascadeBtn.setAttribute('title', '把项目笔记和它下面的关联任务一起移入回收站');
+                cascadeBtn.addEventListener('click', () => { this.closePopover(); this.withPageScrollPreserved(() => this.deleteProjectAndTasks(currentProject)); });
+
+                const deleteBtn = el(dangerList, 'button', 'hg-button hg-danger-subtle', project.explicit ? '取消项目标记' : '清除显示设置');
+                deleteBtn.type = 'button';
+                deleteBtn.setAttribute('title', '只取消项目标记或清除甘特图显示设置，不删除任何笔记');
+                deleteBtn.addEventListener('click', () => { this.closePopover(); this.withPageScrollPreserved(() => this.deleteProject(currentProject)); });
+
+                const unlinkBtn = el(dangerList, 'button', 'hg-button hg-danger-subtle', '解除全部任务关联');
+                unlinkBtn.type = 'button';
+                unlinkBtn.setAttribute('title', '从关联任务的 projects 属性中移除该项目，不删除笔记');
+                unlinkBtn.addEventListener('click', () => { this.closePopover(); this.withPageScrollPreserved(() => this.unlinkProjectFromAllTasks(currentProject)); });
+            } else {
+                const deleteBtn = el(dangerList, 'button', 'hg-button hg-danger', '删除项目');
+                deleteBtn.type = 'button';
+                deleteBtn.addEventListener('click', () => { this.closePopover(); this.withPageScrollPreserved(() => this.deleteProject(currentProject)); });
+            }
+            dangerWrap.addEventListener('toggle', () => this.placePopover(pop, anchor));
         }
-        if (this.board?.mode === 'tasknotes') {
-            const workflowButton = el(footer, 'button', 'hg-button', '补齐流程子任务');
-            const projectFile = project.notePath ? this.app.vault.getAbstractFileByPath(project.notePath) : this.resolveProjectNote(project);
-            workflowButton.disabled = !(projectFile instanceof TFile);
-            workflowButton.addEventListener('click', () => this.openProjectWorkflowModal(projectFile));
-        }
-        if (this.board?.mode === 'tasknotes') {
-            const archivedNow = this.projectArchived(project);
-            const archiveBtn = el(footer, 'button', 'hg-button', archivedNow ? '取消归档' : '归档项目');
-            archiveBtn.setAttribute('title', archivedNow ? '取消归档，项目会回到上方列表' : '归档后项目折叠到甘特图最下方，完成状态不受影响');
-            archiveBtn.disabled = project.title === UNASSIGNED_PROJECT;
-            archiveBtn.addEventListener('click', () => this.withPageScrollPreserved(() => this.setProjectArchived(project, !archivedNow)));
-        }
-        const openProjectBtn = el(footer, 'button', 'hg-button', project.notePath || this.resolveProjectNote(project) ? '打开项目笔记' : '创建项目笔记');
-        const addTaskBtn = el(footer, 'button', 'hg-button', '+ 添加任务');
-        const cascadeBtn = this.board?.mode === 'tasknotes' ? el(footer, 'button', 'hg-button hg-danger', '删除项目及任务…') : null;
-        const deleteBtn = el(footer, 'button', 'hg-button hg-danger', this.board?.mode === 'tasknotes'
-            ? (project.explicit ? '取消项目标记' : '清除显示设置')
-            : '删除项目');
-        const unlinkBtn = this.board?.mode === 'tasknotes' ? el(footer, 'button', 'hg-button hg-danger', '从所有任务解除关联') : null;
+
+        const footer = el(pop, 'div', 'hg-project-popover-footer');
+        const cancelBtn = el(footer, 'button', 'hg-button', '取消');
+        cancelBtn.type = 'button';
+        cancelBtn.addEventListener('click', () => this.closePopover());
         const saveBtn = el(footer, 'button', 'hg-button hg-primary', '保存');
-        deleteBtn.disabled = project.title === UNASSIGNED_PROJECT;
-        if (cascadeBtn) {
-            cascadeBtn.setAttribute('title', '把项目笔记和它下面的关联任务一起移入系统回收站');
-            cascadeBtn.disabled = project.title === UNASSIGNED_PROJECT;
-        }
-        if (this.board?.mode === 'tasknotes') deleteBtn.setAttribute('title', '只取消项目标记或清除甘特图显示设置，不删除任何笔记');
-        if (unlinkBtn) unlinkBtn.disabled = project.title === UNASSIGNED_PROJECT;
-        saveBtn.addEventListener('click', () => this.withPageScrollPreserved(() => this.saveProject(project, {
-            title: titleInput.value.trim(),
-            color: selectedColor,
-            notes: notesInput.value.trim()
-        })));
-        openProjectBtn.disabled = project.title === UNASSIGNED_PROJECT;
-        openProjectBtn.addEventListener('click', () => this.openProjectNote(project));
-        addTaskBtn.addEventListener('click', () => this.withPageScrollPreserved(() => this.addTask(project)));
-        deleteBtn.addEventListener('click', () => this.withPageScrollPreserved(() => this.deleteProject(project)));
-        cascadeBtn?.addEventListener('click', () => this.withPageScrollPreserved(() => this.deleteProjectAndTasks(project)));
-        unlinkBtn?.addEventListener('click', () => this.withPageScrollPreserved(() => this.unlinkProjectFromAllTasks(project)));
+        saveBtn.type = 'button';
+        saveBtn.addEventListener('click', () => {
+            const payload = {
+                title: titleInput ? titleInput.value.trim() : currentProject.title,
+                color: selectedColor,
+                notes: notesInput.value.trim()
+            };
+            this.closePopover();
+            this.withPageScrollPreserved(() => this.saveProject(currentProject, payload));
+        });
+
+        this.projectPopoverState = {
+            pop,
+            projectKey: this.projectOrderKey(project),
+            sync: (freshProject) => {
+                currentProject = freshProject;
+                if (titleEl && isTaskNotes) {
+                    titleEl.textContent = freshProject.title;
+                    titleEl.setAttribute('title', freshProject.title);
+                }
+                taskListApi.sync(freshProject);
+                renderQuickActions(freshProject);
+            }
+        };
         this.placePopover(pop, anchor);
         this.restorePageScroll(popoverScrollSnapshot);
     }
@@ -5590,9 +5931,23 @@ class GanttView extends ItemView {
         statusInput.addEventListener('change', () => {
             doneInput.checked = this.isCompletedStatusValue(statusInput.value);
         });
+        const ensureStatusOption = (value) => {
+            if (!value) return;
+            if (!Array.from(statusInput.options || []).some((opt) => opt.value === value)) {
+                const opt = el(statusInput, 'option', '', value);
+                opt.value = value;
+            }
+        };
         doneInput.addEventListener('change', () => {
-            if (doneInput.checked) statusInput.value = this.tnCompleted || 'done';
-            else if (this.isCompletedStatusValue(statusInput.value)) statusInput.value = this.tnOpen || this.defaultStatus();
+            if (doneInput.checked) {
+                const target = this.tnCompleted || 'done';
+                ensureStatusOption(target);
+                statusInput.value = target;
+            } else if (this.isCompletedStatusValue(statusInput.value)) {
+                const target = this.tnOpen || this.defaultStatus();
+                ensureStatusOption(target);
+                statusInput.value = target;
+            }
         });
         const notesInput = this.makeField(pop, isTaskNotes ? '备注 / 笔记正文' : '备注 / 卡片描述', el(document.body, 'textarea', 'hg-input hg-textarea'));
         notesInput.rows = 4;
@@ -5648,9 +6003,12 @@ class GanttView extends ItemView {
             for (const [control] of controls) control.disabled = true;
             formMessage.textContent = '正在保存……';
             try {
-                const ok = await this.updateTask(task, patch, { expectedBody: notesSnapshot?.body });
-                if (ok) this.closePopover();
-                else formMessage.textContent = this.lastTaskSaveError || '保存失败，草稿已保留，请重试。';
+                const ok = await this.updateTask(task, patch, {
+                    expectedBody: notesSnapshot?.body,
+                    beforeRender: () => this.closePopover({ suppressDeferredRender: true })
+                });
+                if (ok && this.popover === pop) this.closePopover();
+                else if (!ok) formMessage.textContent = this.lastTaskSaveError || '保存失败，草稿已保留，请重试。';
             } catch (error) {
                 formMessage.textContent = `保存失败，草稿已保留：${error.message}`;
             } finally {
