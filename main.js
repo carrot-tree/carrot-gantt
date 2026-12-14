@@ -101,8 +101,36 @@ class ProjectWorkflowService {
     }
     async read(file) {
         const text = await this.app.vault.read(file);
-        const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
-        return { text, fm: match ? (parseYaml(match[1]) || {}) : {}, body: match ? text.slice(match[0].length) : text };
+        const match = /^---\r?\n(?:---(?:\r?\n|$)|([\s\S]*?)\r?\n---(?:\r?\n|$))/.exec(text);
+        if (/^---(?:\r?\n|$)/.test(text) && !match) throw new Error('笔记属性区格式有误，请先在笔记中修复');
+        const rawFrontmatter = match?.[1] || '';
+        const fm = rawFrontmatter.trim() ? (parseYaml(rawFrontmatter) || {}) : {};
+        if (typeof fm !== 'object' || Array.isArray(fm)) throw new Error('笔记属性区格式有误');
+        return { text, fm, body: match ? text.slice(match[0].length) : text };
+    }
+    rawFilterToken(value) {
+        return typeof value === 'string' && /^[\x21-\x7e]+$/.test(value) && !/["'\\]/.test(value) ? value : '';
+    }
+    // Vault-wide candidate scans must tolerate unrelated notes with malformed YAML
+    // while target files (parent / newly created tasks) keep strict read() checks.
+    async readCandidate(file, { contains = [] } = {}) {
+        let text;
+        try { text = await this.app.vault.read(file); }
+        catch { return null; }
+        if (typeof text !== 'string') return null;
+        const match = /^---\r?\n(?:---(?:\r?\n|$)|([\s\S]*?)\r?\n---(?:\r?\n|$))/.exec(text);
+        const rawFrontmatter = match?.[1] || '';
+        if (!rawFrontmatter.trim()) return null;
+        for (const token of contains) {
+            if (token && !rawFrontmatter.includes(token)) return null;
+        }
+        try {
+            const fm = parseYaml(rawFrontmatter) || {};
+            if (typeof fm !== 'object' || Array.isArray(fm)) return null;
+            return { text, fm, body: text.slice(match[0].length) };
+        } catch {
+            return null;
+        }
     }
     async createTask(payload, tx) {
         if (tx) payload = { ...payload, customFrontmatter: { ...payload.customFrontmatter, workflow_operation_id: tx.id } };
@@ -167,8 +195,8 @@ class ProjectWorkflowService {
             // report it, but without an acknowledged snapshot we never delete it.
             for (const file of this.app.vault.getMarkdownFiles()) {
                 if (tx.before.has(file.path) || tx.created.some(r => r.file === file)) continue;
-                try { if ((await this.read(file)).fm.workflow_operation_id === tx.id) residual.push(file.path); }
-                catch { /* Unknown files are never adopted or deleted. */ }
+                const candidate = await this.readCandidate(file, { contains: [this.rawFilterToken(tx.id), 'workflow_operation_id'].filter(Boolean) });
+                if (candidate?.fm.workflow_operation_id === tx.id) residual.push(file.path);
             }
             for (const record of [...tx.created].reverse()) {
                 const file = this.app.vault.getAbstractFileByPath(record.file.path);
@@ -231,8 +259,12 @@ class ProjectWorkflowService {
         const requestId = options.requestId || this.state.attempts.get(key) || uid('workflow');
         this.state.attempts.set(key, requestId);
         return this.locked(key, signature, async () => {
+            const requestContains = [this.rawFilterToken(requestId), 'workflow_request_id'].filter(Boolean);
             const matches = [];
-            for (const file of this.app.vault.getMarkdownFiles()) if ((await this.read(file)).fm.workflow_request_id === requestId) matches.push(file);
+            for (const file of this.app.vault.getMarkdownFiles()) {
+                const candidate = await this.readCandidate(file, { contains: requestContains });
+                if (candidate?.fm.workflow_request_id === requestId) matches.push(file);
+            }
             if (matches.length > 1) throw new Error('项目请求存在多个候选，请用户解决歧义');
             let parent = matches[0];
             if (parent) {
@@ -297,9 +329,12 @@ class ProjectWorkflowService {
         const title = String(current.fm[fields.title] || parent.basename);
         const snapshots = [];
         const stages = PROJECT_WORKFLOWS[type].stages.map((id, index) => ({ id, order: index + 1, title: WORKFLOW_STAGES[id].title, candidates: [] }));
+        const candidateContains = [this.rawFilterToken(fields.projects), this.rawFilterToken(fields.status)].filter(Boolean);
         for (const file of this.app.vault.getMarkdownFiles()) {
             if (file === parent) continue;
-            const { fm, text } = await this.read(file);
+            const candidate = await this.readCandidate(file, { contains: candidateContains });
+            if (!candidate) continue;
+            const { fm, text } = candidate;
             if (!(fields.status in fm)) continue;
             const refs = Array.isArray(fm[fields.projects]) ? fm[fields.projects] : [fm[fields.projects]];
             if (!refs.some(value => this.referencesParent(value, file, parent))) continue;
